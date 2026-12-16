@@ -79,9 +79,77 @@ def collect_texts_stdlib(deck_path):
     return slides
 
 
+def _ph_lvl1_sz(ph_el):
+    """取占位符 txBody/lstStyle/lvl1pPr/defRPr@sz（pt）；无则 None。"""
+    try:
+        from pptx.oxml.ns import qn
+        lst = ph_el.find(qn("p:txBody") + "/" + qn("a:lstStyle"))
+        if lst is None:
+            return None
+        for child in list(lst):
+            if child.tag == qn("a:lvl1pPr"):
+                d = child.find(qn("a:defRPr"))
+                if d is not None and d.get("sz"):
+                    return float(int(d.get("sz"))) / 100.0
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _slide_body_pt(slide):
+    """该页正文占位符实际继承的 lvl1 字号（pt）：slide 自身 → layout 同 idx 占位符 → layout 任一 body/obj → None。"""
+    try:
+        body_ph = None
+        phs = list(slide.shapes.placeholders)
+        for ph in phs:
+            try:
+                t = int(ph.placeholder_format.type)
+            except Exception:  # noqa: BLE001
+                continue
+            if t in (2, 7) and (ph.placeholder_format.idx or 0) == 1:
+                body_ph = ph
+                break
+        if body_ph is None:
+            for ph in phs:
+                try:
+                    t = int(ph.placeholder_format.type)
+                except Exception:  # noqa: BLE001
+                    continue
+                if t in (2, 7):
+                    body_ph = ph
+                    break
+        key = None
+        if body_ph is not None:
+            sz = _ph_lvl1_sz(body_ph._element)
+            if sz:
+                return sz
+            key = (int(body_ph.placeholder_format.type), body_ph.placeholder_format.idx)
+        lphs = list(slide.slide_layout.placeholders)
+        for lph in lphs:
+            try:
+                lt, li = int(lph.placeholder_format.type), lph.placeholder_format.idx
+            except Exception:  # noqa: BLE001
+                continue
+            if key is not None and (lt, li) == key:
+                sz = _ph_lvl1_sz(lph._element)
+                if sz:
+                    return sz
+        for lph in lphs:
+            try:
+                lt = int(lph.placeholder_format.type)
+            except Exception:  # noqa: BLE001
+                continue
+            if lt in (2, 7):
+                sz = _ph_lvl1_sz(lph._element)
+                if sz:
+                    return sz
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
 def collect_texts_pptx(deck_path):
     from pptx import Presentation
-    from pptx.util import Emu
     prs = Presentation(str(deck_path))
     slides = []
     for s in prs.slides:
@@ -97,7 +165,7 @@ def collect_texts_pptx(deck_path):
             notes = s.notes_slide.notes_text_frame.text or ""
         except Exception:  # noqa: BLE001
             pass
-        slides.append(dict(texts=texts, boxes=boxes, notes=notes))
+        slides.append(dict(texts=texts, boxes=boxes, notes=notes, body_pt=_slide_body_pt(s)))
     return slides
 
 
@@ -105,19 +173,66 @@ def est_overflow(box, text, font_pt):
     if not box or not box.get("w"):
         return None
     sys.path.insert(0, str(Path(__file__).resolve().parent))  # 与 build 同目录
-    from build_deck import units, est_lines  # 与 build 同一度量
+    from build_deck import units, est_lines  # noqa: F401  与 build 同一度量
     cap = max(1, int(box["w"] / (0.52 * font_pt * PT_TO_EMU)))
     lines = sum(max(1, -(-units(seg) // cap)) for seg in text.split("\n"))
     need = lines * font_pt * 1.25 * PT_TO_EMU
     return need > box["h"], lines, need
 
 
+def _master_sizes(template_path):
+    """读模板 master txStyles 的 title/body 一级字号（pt）；失败返回 None。"""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from build_deck import read_master_font_sizes
+        return read_master_font_sizes(template_path)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def estimate_font_sizes(plan, profile=None):
+    """估算实际渲染字号：有模板且未 override 时继承 master txStyles（正文 32pt/标题 44pt 等），
+    否则用 plan.font。返回 {body_pt, title_pt, source, template}。"""
+    font = plan.get("font", {}) or {}
+    try:
+        body = float(font.get("size_body", 18) or 18)
+    except Exception:  # noqa: BLE001
+        body = 18.0
+    try:
+        title = float(font.get("size_title", 28) or 28)
+    except Exception:  # noqa: BLE001
+        title = 28.0
+    src = "plan.font"
+    tpl = (plan.get("template") or {}).get("path")
+    if not tpl and profile:
+        tpl = profile.get("source")
+    has_template = bool(tpl and Path(tpl).exists())
+    if has_template and not font.get("override_template", False):
+        ms = _master_sizes(tpl)
+        if ms:
+            if ms.get("body_pt"):
+                body = float(ms["body_pt"])
+                src = "template_master_txStyles"
+            if ms.get("title_pt"):
+                title = float(ms["title_pt"])
+    elif has_template and font.get("override_template", False):
+        src = "plan.font(override_template)"
+    return {"body_pt": body, "title_pt": title, "source": src,
+            "template": str(tpl) if has_template else None}
+
+
 def render_check(deck_path, out_dir, dpi):
     """soffice -> pdf; pdftoppm -> png。返回 dict。"""
     res = dict(attempted=True)
-    exe = shutil.which("soffice") or shutil.which("libreoffice")
+    exe = None
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from verify_export import find_soffice
+        exe = find_soffice()
+    except Exception:  # noqa: BLE001
+        exe = shutil.which("soffice") or shutil.which("libreoffice")
     if not exe:
-        res.update(status="skipped", reason="no soffice/libreoffice in PATH")
+        res.update(status="skipped", reason="no soffice/libreoffice in PATH (see verify_export.py --pdf)")
         return res
     pdf_dir = Path(out_dir) / "pdf"
     pdf_dir.mkdir(parents=True, exist_ok=True)
@@ -153,8 +268,9 @@ def render_check(deck_path, out_dir, dpi):
 
 def _pdf_page_count(pdf):
     try:
-        out = subprocess.run(["pdfinfo", str(pdf)], capture_output=True, text=True, timeout=60)
-        for line in out.stdout.splitlines():
+        out = subprocess.run(["pdfinfo", str(pdf)], capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", timeout=60)
+        for line in (out.stdout or "").splitlines():
             if line.startswith("Pages:"):
                 return int(line.split(":")[1])
     except Exception:  # noqa: BLE001
@@ -169,12 +285,16 @@ def main():
     ap.add_argument("--facts")
     ap.add_argument("--source")
     ap.add_argument("--out-dir", required=True)
+    ap.add_argument("--profile", default=None, help="template_profile.json（提供模板路径）")
     ap.add_argument("--render", action="store_true")
     ap.add_argument("--render-dpi", type=int, default=110)
     args = ap.parse_args()
 
     deck = Path(args.deck)
     plan = json.loads(Path(args.plan).read_text(encoding="utf-8-sig"))
+    profile = None
+    if args.profile and Path(args.profile).exists():
+        profile = json.loads(Path(args.profile).read_text(encoding="utf-8-sig"))
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -257,10 +377,16 @@ def main():
         report["warnings"].append("captions not verbatim in source: %d" % len(cap_issues))
         report["caption_issues"] = cap_issues[:10]
 
-    # 5. 溢出估算（图注小字号文本框由 build 动态定高，跳过）
+    # 5. 溢出估算（图注小字号文本框由 build 动态定高，跳过；字号取模板逐版式继承后的实际字号）
     overflow = []
-    font_pt = plan.get("font", {}).get("size_body", 18)
+    sizes = estimate_font_sizes(plan, profile)
+    font_pt = sizes["body_pt"]
+    use_layout = sizes["source"] == "template_master_txStyles"
+    report["font_estimate"] = sizes
     for i, s in enumerate(slides):
+        slide_pt = font_pt
+        if use_layout and s.get("body_pt"):
+            slide_pt = s["body_pt"]
         for t, b in zip(s["texts"], s["boxes"]):
             if len(t) < 12:
                 continue
@@ -268,9 +394,9 @@ def main():
                 continue
             if re.match(r"^(Fig\.|Figure|图)\s*\d", t.strip()):
                 continue
-            res = est_overflow(b, t, font_pt)
+            res = est_overflow(b, t, slide_pt)
             if res and res[0]:
-                overflow.append(dict(slide=i + 1, text=t[:80], est_lines=res[1]))
+                overflow.append(dict(slide=i + 1, text=t[:80], est_lines=res[1], font_pt=slide_pt))
     if overflow:
         report["warnings"].append("possible text overflow: %d" % len(overflow))
         report["overflow"] = overflow[:10]

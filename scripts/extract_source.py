@@ -116,8 +116,9 @@ def extract_pdftotext(pdf_path, out_dir, dpi):
     pages, warnings = [], []
     # 先取总页数
     info = subprocess.run([exe, "-layout", str(pdf_path), "-"],
-                          check=True, capture_output=True, text=True)
-    all_text = info.stdout
+                          check=True, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace")
+    all_text = info.stdout or ""
     for pno, chunk in enumerate(re.split(r"\f", all_text)):
         pages.append({"page": pno + 1, "text": chunk, "lines": _split_lines(chunk)})
     ppm = shutil.which("pdftoppm")

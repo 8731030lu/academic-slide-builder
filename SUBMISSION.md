@@ -1,27 +1,44 @@
-# 学术 PPT 生成与编辑：Academic Slide Builder（提交说明）
+# 学术 PPT 生成与编辑：Academic Slide Builder（v2 提交说明）
 
 ## 好任务
 
-科研人员反复要把同一份研究材料「翻译」成幻灯片：组会、开题、答辩、评审。真正的难点不是复制段落，而是取舍与重排，以及交付后能被复核。现有 Agent 方案集中失败在四类问题上：把摘要整段塞进页面、关键数字凭印象取整或编造、放占位图或凭空生成曲线、改一页时破坏母版与整稿、导出后版式塌陷却无记录可查。
+科研人员反复要把同一份研究材料「翻译」成幻灯片：组会、开题、答辩、评审。真正的难点不是复制段落，而是取舍与重排、在既定模板规范下成稿，以及交付后能被复核。现有 Agent 方案集中失败在四类问题上：把摘要整段塞进页面、关键数字凭印象取整或编造、放占位图或凭空生成曲线、改一页时破坏母版与整稿、模板字号层级/配色被覆盖、导出后版式塌陷（字体替换、图片被裁、文字被切）却无记录可查。
 
-本作品要解决的真实问题：**把论文变成每一页一个主张、每一个数字和图注可逐字核对、导出渲染经过检查、修改留痕可回退的学术演示稿**，并把过程做成可复跑、可独立验证的流程。
+本作品要解决的真实问题：**把论文变成每一页一个主张、每一个数字和图注可逐字核对、在既定母版/版式/字号层级/页脚规范下成稿、导出后版式不塌且经过 PDF 回检、修改留痕可 diff 可回退的学术演示稿**，并把过程做成可复跑、可独立验证的流程。
 
 ## 好作品
 
-Academic Slide Builder 是一个可被 Agent 调用的 Skill：LLM 负责内容取舍、页级主张与讲稿（模型强项），配套 Python 脚本负责数字核对、模板克隆、防溢出构建、渲染检查与证据映射（模型弱项）。全部资源为文本文件，脚本兼容 Python 3.7+，主路径用 python-pptx，缺失时自动落到纯标准库 OOXML 实现，不依赖网络安装。
+Academic Slide Builder 是一个可被 Agent 调用的 Skill：LLM 负责内容取舍、页级主张与讲稿（模型强项），配套 Python 脚本负责模板画像、数字核对、模板合规构建、导出自检、页级 diff 与证据映射（模型弱项）。全部资源为文本文件，脚本兼容 Python 3.7+，主路径用 python-pptx，缺失时自动落到纯标准库 OOXML 实现（generate 与 adapt 全部动作均可用），不依赖网络安装。
 
-关键流程（详见 SKILL.md，六阶段）：
+### 流程（详见 SKILL.md，七阶段 + 可选修改阶段）
 
-1. **读契约**：读 `/input/case.json`（case_id、output_contract、页数/受众/语言约束）与材料，盘点可用工具；
-2. **提取原文**：`extract_source.py` 输出逐页文本+行号、内嵌图、页面截图；
+1. **读契约**：读 `/input/case.json`（case_id、output_contract、页数/受众/语言/模板约束）与材料，盘点可用工具与渲染器；
+2. **提取原文与模板画像**：`extract_source.py` 输出逐页文本+行号、内嵌图、页面截图；`template_profile.py` 输出 `template_profile.json`——版式清单与占位符几何、主题字体配色、页脚/页码占位符、母版/版式/主题 sha256、role→layout 映射、起始稿页清单；
 3. **提炼事实**：写 `facts.json`——每个上屏数字、图注逐字复制并标注 `P页:L行`；
-4. **页级编排**：写 `plan.json`——每页 role/kind（叙事角色）、claim、≤4 条要点、图引用、讲稿、证据；
-5. **构建**：`build_deck.py` 从模板克隆建页（不动母版/版式），或按 edits 局部修改起始稿；文本溢出自动收缩字号并记日志；
-6. **复核定稿**：`verify_deck.py` 机械核对「每页数字必须逐字出现在原文」、结构、溢出估算、soffice 渲染与页数一致；`evidence_map.py` 生成页级证据映射；`finalize.py` 按 output_contract 组装 result.json 与全部产物。
+4. **页级编排**：`plan_skeleton.py` 从 case+source 生成页序骨架（页数预算、章节检测、候选数字/图注），Agent 在骨架上填 claim/要点/讲稿/证据，形成 `plan.json`；
+5. **构建**：`build_deck.py` 按 `--profile` 选模板版式克隆建页（不动母版/版式/主题），或按 edits 局部修改起始稿；有模板时**默认继承模板字号层级与主题字体**；超 `max_slides` 直接拒绝（exit 3）；构建前后对母版/版式/主题做 sha256 断言（改动即 exit 4）；
+6. **复核**：`verify_deck.py` 机械核对「每页数字必须逐字出现在原文」、结构、图注、讲稿、溢出估计；`verify_export.py` 做导出回检——模板完整性（部件哈希、版式归属）、显式字体是否在模板/允许集合、图片纵横比与越界、渲染/外部 PDF 的页数、逐页文本覆盖（alnum+CJK 字符多重集）与词框越界；有渲染器或平台 office-renderer 时用 `--pdf` 回检真实导出件，无渲染器则如实记 skipped；
+7. **修改与 diff/回滚**（按需）：`diff_decks.py` 给出页级 `unchanged/modified/added/removed`、词级增删、未改页清单与模板部件一致性证明；`--rollback` 回退旧版并记 changed_log；`stage_log.py` 逐阶段追加 `run_log.jsonl`；
+8. **定稿**：`evidence_map.py` 生成页级证据映射；`finalize.py` 解析 output_contract（dict / 字段名列表 / 对象列表 / 嵌套 fields|required|properties 四种形状），组装 result.json（case_id、contract 全字段、status、checks 汇总 content+template_export、sources、uncertainty、change_records、export_check/template_profile/run_log/diff_files）与全部产物。
 
-输入：case.json + 论文 PDF + 模板 pptx（或起始稿）；输出：deck_final.pptx（含逐页讲稿）、逐页 PNG/PDF 预览、evidence_map.json、verify_report.json、change_log.json、result.json。
+输入：case.json + 论文 PDF + 模板 pptx（或起始稿）；输出：deck_final.pptx（含逐页讲稿）、逐页 PNG/PDF 预览、evidence_map.json、verify_report.json、export_check.json、template_profile.json、run_log.jsonl、change_log.json、diff_*.json（若修改过）、result.json。
 
-适用条件：综述/实验/理论论文、中英文均可；有模板或起始稿时保模板，无模板用内置默认主题。已知限制：adapt 模式的后备路径（无 python-pptx）只支持文本/备注编辑；扫描版 PDF 依赖平台 OCR 且数字以截图复核为准；矢量图无法取数时只能整页截图引用（详见 schemas.md 处置表）。
+适用条件：综述/实验/理论论文、中英文均可；有模板或起始稿时保模板，无模板用内置默认主题。已知限制：本地无渲染器时只能做 XML 级与外部 PDF 回检，真实字体替换需在平台渲染器上复核（会如实写进 uncertainty）；扫描版 PDF 依赖平台 OCR 且数字以截图复核为准；矢量图无法取数时只能整页截图引用（详见 schemas.md 处置表）。
+
+### v2 相对 v1 的改动（针对首版 72/100、outcome=partial 暴露的缺口）
+
+| 缺口（v1） | v2 改动 | 本地可复核证据 |
+|-|-|-|
+| 模板约束未成文：字号层级被 28/18pt 覆盖、版式选择靠名字猜测 | `template_profile.py` 固化为机器可读画像；有模板默认继承 txStyles 字号层级与主题字体，`override_template` 显式才覆盖；不写 `a:latin` 走主题；`a:ea` 仍落地 | 模板构建 deck 的显式字体列表为 `[]`（全继承）；profile 给出 11 个版式的占位符与哈希 |
+| 构建不阻止超页；不校验模板被改 | `--max-slides` 超页 exit 3；构建前后对 `ppt/slideMasters|slideLayouts|theme/*.xml` 做 sha256 断言，改动 exit 4；adapt/generate 均比对 | 13 页 plan → exit 3；篡改 master 的 deck → verify_export critical/exit 1 |
+| 没有真实导出检查（只试 soffice，无则跳到"无检查"） | `verify_export.py`：模板完整性、字体集合、图片裁切/纵横比/越界、`--pdf` 外部导出件回检（页数、逐页文本覆盖、越界词框、near-edge）；无渲染器时 `render=skipped` 且 status=partial 诚实上报 | 模拟渲染 PDF → ok（8 页、覆盖 1.0）；页面裁切 PDF → 覆盖 0.939 警告；压扁图片 → critical；越界词框单测通过 |
+| 未用真实 Office 渲染器回检，图片裁切/占位符图片等缺陷不可见 | 用本机 WPS Office 12.0（COM `KWPP.Application`）导出真实 PDF 做 `--pdf` 回检，并据此修了 4 个真实缺陷：① `pdftotext` 输出未指定 UTF-8 解码（Windows GBK 崩溃）；② 模板 `cap="all"` 渲染大写导致覆盖率误判（改为大小写不敏感）；③ python-pptx `insert_picture` 用 `a:srcRect` 裁掉上下 21% 且 `p:pic` 无自身 xfrm，WPS 不绘制——改为移除空占位符+等比适配加图；④ adapt `replace_picture` 原实现是"新增图"而非替换 | 3 份真实导出件（模板生成 8 页 / 标准库 adapt 7 页 / 中文 6 页）均 `cov_min=1.0`、`bbox_out=0`、页数一致、`images=2(bad=0 crop=0)`；WPS 渲染第 5 页图片可见且完整；注入 `srcRect` 裁切→critical，移出页面→critical |
+| 修改无页级证据、无回滚 | `diff_decks.py`：页级状态、词级增删、未改页清单、模板部件一致性；`--rollback`；change_log 自动追加 `structure_diff`/`rollback` | adapt v1→v2：modified=[7,8]、unchanged=[1..6]、模板部件一致；rollback 后 diff 全 unchanged |
+| 无 python-pptx 时 adapt 不支持 | 纯标准库 OOXML adapt：set_title/set_body/set_notes/set_caption/replace_picture/delete_slide | `--force-stdlib` adapt 产出与 python-pptx 同构 diff（modified=[7,8]、unchanged=[1..6]） |
+| 手写 plan 易漏字段/超页 | `plan_skeleton.py`：页数预算（case max_slides / total_minutes×0.75）、章节检测、带来源的候选数字/图注、页序骨架 | 合成英文论文：budget=12、5 章节、7 页骨架、30 个候选数字、图注去重后 fig3@P6:L2 |
+| contract 解析只认 dict，缺字段无提示 | `finalize.py` 四形状解析 + `missing_fields`/`missing_hints` + 登记 profile/export_check/run_log/diff | 6 种形状单测通过；缺字段 → status=partial、exit 1、打印修复提示；对象列表 → complete |
+| 有模板时溢出估算仍按 plan 默认 18pt，漏报模板大字号溢出 | `verify_deck.py` 增 `--profile` 与逐版式字号继承：`font_estimate.source=template_master_txStyles`，每页按正文占位符在 layout/master 的 lvl1 字号估算（Section Header 20pt、Title and Content 32pt 等），命中写入 `overflow[].font_pt` | 合成模板稿 8 页 `warnings=0`（逐版式 20/32pt 估算通过）；注入 4 条长要点 → slide 3 `est_lines=19 font_pt=32` 告警（旧 18pt 估算不会报） |
+| 无运行日志 | `stage_log.py` 追加 `run_log.jsonl`；build_log 增 `template_integrity`/`actual_slides`/`engine` | 端到端 finalize 产出 result.json 含 `checks.template_export` 与 run_log |
 
 ### 最小调用示例（示意，非正式案例结果）
 
@@ -29,25 +46,34 @@ Academic Slide Builder 是一个可被 Agent 调用的 Skill：LLM 负责内容�
 
 ```bash
 python3 extract_source.py --pdf paper.pdf --out-dir work/source
-# Agent 据 source.json 写 facts.json（numbers: [{"text": "94.2%", "quote": "Our model achieves 94.2% accuracy ...", "source": "P5:L12"}]）
-# Agent 写 plan.json（12 页：cover/问题/方法/3 个结果页/限制/结论，每页 notes 与 evidence）
-python3 build_deck.py --plan plan.json --out decks/deck_v1.pptx --template template.pptx --version 1
-python3 verify_deck.py --deck decks/deck_v1.pptx --plan plan.json --facts facts.json --source work/source/source.json --out-dir verify --render
+python3 template_profile.py --template template.pptx --out work/template_profile.json
+# Agent 写 facts.json（numbers: [{"text": "94.2%", "quote": "Our model achieves 94.2% accuracy ...", "source": "P5:L12"}]）
+python3 plan_skeleton.py --case case.json --source work/source/source.json --out work/plan_skeleton.json
+# Agent 在骨架上写 plan.json（12 页：cover/问题/方法/3 个结果页/限制/结论，每页 notes 与 evidence）
+python3 build_deck.py --plan plan.json --out decks/deck_v1.pptx --template template.pptx \
+  --facts facts.json --profile work/template_profile.json --version 1
+python3 verify_deck.py --deck decks/deck_v1.pptx --plan plan.json --facts facts.json \
+  --source work/source/source.json --out-dir verify --render
+python3 verify_export.py --deck decks/deck_v1.pptx --profile work/template_profile.json \
+  --out-dir export_check [--pdf office_export.pdf]
 python3 evidence_map.py --plan plan.json --facts facts.json --source work/source/source.json --out-dir work
+python3 stage_log.py --log work/run_log.jsonl --stage p7_finalize --status ok --detail "result.json written"
 python3 finalize.py --case case.json --result-fields work/result_fields.json --deck decks/deck_v1.pptx \
   --evidence work/evidence_map.json --verify verify/verify_report.json --change-log work/change_log.json \
-  --previews verify/slides --facts work/facts.json --plan plan.json --out-dir output
+  --previews verify/slides --facts work/facts.json --plan plan.json \
+  --profile work/template_profile.json --export-check export_check/export_check.json \
+  --run-log work/run_log.jsonl --out-dir output
 ```
 
-示意输出（output/）：`result.json`（status=complete，checks 全过）、`deck_final.pptx`、`previews/slide-01.png …`、`evidence_map.json`、`verify_report.json`、`change_log.json`。
+示意输出（output/）：`result.json`（status=complete，checks 含 content 与 template_export）、`deck_final.pptx`、`previews/slide-01.png …`、`evidence_map.json`、`verify_report.json`、`export_check.json`、`template_profile.json`、`run_log.jsonl`、`change_log.json`。
 
 ## 好效果
 
 相对基础 Agent 的预期增益（由平台统一在 3 个固定案例上对照验证，本提交不含预置答案）：
 
-- **质量**：数字/图注逐字来自原文且经机械核对（防编造与按印象取整）；图表只用原图或数据表重绘（防占位/凭空曲线）；每页一主张+讲稿+叙事角色（防大段塞页）。
-- **效率**：单轮构建即含版式填充与溢出收缩，复核阶段自动定位未匹配数字，预期减少返工页数与重排轮次；改动最小化（adapt 只动指定占位符）。
-- **可靠**：模板克隆不改母版；渲染后核对 PDF 页数并出逐页 PNG；每轮修改留版本与 change_log，可回退、可复核。
-- **增益可验证**：verify_report.json 的逐项检查与 evidence_map.json 的页级溯源均可由他人独立复跑，构成公平对照的依据。
+- **质量**：数字/图注逐字来自原文且经机械核对（防编造与按印象取整）；图表只用原图或数据表重绘（防占位/凭空曲线）；每页一主张+讲稿+叙事角色（防大段塞页）；有模板时字号层级/颜色/版式继承模板（防盖掉模板规范）。
+- **效率**：骨架脚本产出页数预算与候选素材，单轮构建即含版式填充与溢出收缩，复核阶段自动定位未匹配数字与导出问题；改动最小化（adapt 只动指定占位符，diff 证明其余页未动）。
+- **可靠**：模板哈希断言不改母版/版式/主题；导出回检覆盖模板完整性、字体、图片 `srcRect` 裁切/纵横比/越界与 PDF 文本回检（已在 WPS Office 真实导出件上跑通）；每轮修改留版本、页级 diff 与 change_log，可回退、可复核；无渲染器如实 skipped。
+- **增益可验证**：verify_report.json、export_check.json、diff_*.json 的逐项检查与 evidence_map.json 的页级溯源均可由他人独立复跑，构成公平对照的依据。
 
-说明：正式 3 个案例、白板与对照结果由平台提供；本作品只提交 Skill 与文本资源，不含正式案例答案。GitHub 公开链接另见 GITHUB_URL.txt（若有）。
+说明：正式 3 个案例、白板与对照结果由平台提供；本作品只提交 Skill 与文本资源，不含正式案例答案。本地验证全部基于合成夹具（演示用 PDF/模板/起始稿），不是正式案例结果。GitHub 公开链接另见 GITHUB_URL.txt。

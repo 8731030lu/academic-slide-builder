@@ -19,6 +19,8 @@
 兼容 Python 3.7+。
 """
 import argparse
+import copy
+import hashlib
 import json
 import math
 import re
@@ -179,8 +181,9 @@ def _mk_sp(shape_id, name, box, paragraphs, font_pt, bold=False, color="1A1A1A",
             rPr.set("b", "1")
         fill = ET.SubElement(rPr, "a:solidFill")
         ET.SubElement(fill, "a:srgbClr").set("val", color)
-        lf = ET.SubElement(rPr, "a:latin")
-        lf.set("typeface", latin)
+        if latin:
+            lf = ET.SubElement(rPr, "a:latin")
+            lf.set("typeface", latin)
         if ea:
             eaEl = ET.SubElement(rPr, "a:ea")
             eaEl.set("typeface", ea)
@@ -401,17 +404,19 @@ PH_PICTURE = 18
 
 # ---------------------------------------------------------------- 后备实现（纯标准库）
 class FallbackDeck:
-    def __init__(self, template_path, work_dir, force=False):
+    def __init__(self, template_path, work_dir, force=False, keep_slides=False):
         self.work = Path(work_dir)
         self.work.mkdir(parents=True, exist_ok=True)
         self.template = Path(template_path) if template_path else None
         self.files = {}          # 包内路径 -> bytes 或 str
         self.slide_ids = []      # presentation.xml 中的 rIds（字符串）
         self.slide_index = []    # 已有 slideN 文件序号（int），与 rId 顺序对应
+        self.slide_order = []    # [(rId, part_path, sldId)]，presentation 顺序
         self.layout_rids = {}    # layout 名 -> rId（来自 slideMaster1.xml.rels）
         self.slide_size = (13.333, 7.5)
         self.media_seq = 0
         self.has_notes_master = False
+        self.keep_slides = keep_slides
         self._load()
 
     def _load(self):
@@ -434,8 +439,29 @@ class FallbackDeck:
             self.slide_ids = [e.get(R + "id") for e in pres.findall(P + "sldIdLst/" + P + "sldId")]
             rels = ET.fromstring(self.files["ppt/_rels/presentation.xml.rels"])
             tmap = {rel.get("Id"): rel.get("Target") for rel in rels.findall("{%s}Relationship" % REL_NS)}
+            # 现有页清单（presentation 顺序）
+            self.slide_order = []
+            for sldId in pres.findall(P + "sldIdLst/" + P + "sldId"):
+                rid = sldId.get(R + "id")
+                tgt = tmap.get(rid, "")
+                if tgt:
+                    self.slide_order.append((rid, "ppt/" + tgt, sldId.get("id")))
+            if self.keep_slides:
+                # 保留起始稿的全部页：记录已有 slide 序号与 media 序号
+                nums = []
+                for n in self.files:
+                    m = re.match(r"ppt/slides/slide(\d+)\.xml$", n)
+                    if m:
+                        nums.append(int(m.group(1)))
+                self.slide_index = sorted(nums)
+                mnums = []
+                for n in self.files:
+                    m = re.match(r"ppt/media/image(\d+)\.", n)
+                    if m:
+                        mnums.append(int(m.group(1)))
+                self.media_seq = max(mnums) if mnums else 0
             # 清除模板自带样例页（仅删页，母版/版式/主题保留）
-            if self.slide_ids:
+            if self.slide_ids and not self.keep_slides:
                 lst = pres.find(P + "sldIdLst")
                 for e in list(lst):
                     lst.remove(e)
@@ -663,6 +689,245 @@ class FallbackDeck:
             pt -= 1
         return pt
 
+    # ---------------- adapt（纯标准库 OOXML 编辑，保留母版/版式/主题） ----------------
+    def _slide_root(self, idx0):
+        rid, part, sid = self.slide_order[idx0]
+        return rid, part, ET.fromstring(self.files[part])
+
+    def _store_slide(self, part, root):
+        self.files[part] = _write_xml(root)
+
+    @staticmethod
+    def _find_shape_by_ph(root, raw_types=None, idx=None, prefer_idx_ge=None):
+        for sp in root.iter(P + "sp"):
+            ph = sp.find(P + "nvSpPr/" + P + "nvPr/" + P + "ph")
+            if ph is None:
+                continue
+            rt = ph.get("type", "obj")
+            pi = int(ph.get("idx", "0"))
+            if raw_types is not None and rt not in raw_types:
+                continue
+            if idx is not None and pi != idx:
+                continue
+            if prefer_idx_ge is not None and pi < prefer_idx_ge:
+                continue
+            return sp
+        return None
+
+    @staticmethod
+    def _set_txbody_text(sp, paragraphs):
+        tx = sp.find(P + "txBody")
+        if tx is None:
+            return False
+        a_ps = tx.findall(A + "p")
+        tmpl_ppr = None
+        if a_ps:
+            p0 = a_ps[0]
+            tmpl_ppr = p0.find(A + "pPr")
+            tmpl_rpr = p0.find(A + "r/" + A + "rPr")
+        else:
+            tmpl_rpr = None
+        for p in a_ps:
+            tx.remove(p)
+        for lvl, text in paragraphs:
+            ap = ET.SubElement(tx, A + "p")
+            if tmpl_ppr is not None:
+                ppr = copy.deepcopy(tmpl_ppr)
+                if lvl:
+                    ppr.set("lvl", str(lvl))
+                ap.append(ppr)
+            elif lvl:
+                ppr = ET.SubElement(ap, A + "pPr")
+                ppr.set("lvl", str(lvl))
+            ar = ET.SubElement(ap, A + "r")
+            if tmpl_rpr is not None:
+                rpr = copy.deepcopy(tmpl_rpr)
+                for el in list(rpr):
+                    if el.tag in (A + "t",):
+                        rpr.remove(el)
+                ar.append(rpr)
+            else:
+                rpr = ET.SubElement(ar, A + "rPr")
+                rpr.set("lang", "zh-CN")
+            ET.SubElement(ar, A + "t").text = text
+        return True
+
+    def _rels_path(self, part):
+        d, f = part.rsplit("/", 1)
+        return d + "/_rels/" + f + ".rels"
+
+    def _read_rels(self, part):
+        rp = self._rels_path(part)
+        if rp not in self.files:
+            return None, []
+        root = ET.fromstring(self.files[rp])
+        return root, root.findall("{%s}Relationship" % REL_NS)
+
+    def _write_rels(self, part, root):
+        self.files[self._rels_path(part)] = ET.tostring(root, encoding="unicode")
+
+    def _next_rid(self, rels):
+        nums = []
+        for rel in rels:
+            m = re.match(r"rId(\d+)$", rel.get("Id") or "")
+            if m:
+                nums.append(int(m.group(1)))
+        return "rId%d" % ((max(nums) if nums else 0) + 1)
+
+    def adapt_set_title(self, idx0, text):
+        rid, part, root = self._slide_root(idx0)
+        sp = self._find_shape_by_ph(root, raw_types=("title", "ctrTitle"))
+        if sp is None:
+            sp = self._find_shape_by_ph(root, idx=0)
+        if sp is None:
+            return False
+        self._set_txbody_text(sp, [[0, text]])
+        self._store_slide(part, root)
+        return True
+
+    def adapt_set_body(self, idx0, paragraphs):
+        rid, part, root = self._slide_root(idx0)
+        sp = self._find_shape_by_ph(root, raw_types=("body", "obj"))
+        if sp is None:
+            return False
+        self._set_txbody_text(sp, paragraphs)
+        self._store_slide(part, root)
+        return True
+
+    def adapt_set_caption(self, idx0, text):
+        rid, part, root = self._slide_root(idx0)
+        sp = self._find_shape_by_ph(root, raw_types=("subTitle",))
+        if sp is None:
+            sp = self._find_shape_by_ph(root, raw_types=("body", "obj"), prefer_idx_ge=2)
+        if sp is None:
+            sp = self._find_shape_by_ph(root, raw_types=("body", "obj"), idx=2)
+        if sp is None:
+            return False
+        self._set_txbody_text(sp, [[0, text]])
+        self._store_slide(part, root)
+        return True
+
+    def adapt_set_notes(self, idx0, notes_text):
+        rid, part, root = self._slide_root(idx0)
+        rels_root, rels = self._read_rels(part)
+        notes_part = None
+        for rel in rels:
+            if (rel.get("Type") or "").endswith("/notesSlide"):
+                notes_part = "ppt/" + (rel.get("Target") or "").replace("../", "")
+                break
+        paragraphs = [[0, t] for t in (notes_text or "").split("\n")]
+        if notes_part and notes_part in self.files:
+            nroot = ET.fromstring(self.files[notes_part])
+            sp = None
+            for s in nroot.iter(P + "sp"):
+                ph = s.find(P + "nvSpPr/" + P + "nvPr/" + P + "ph")
+                if ph is not None and ph.get("type") in (None, "body"):
+                    sp = s
+                    break
+            if sp is not None:
+                self._set_txbody_text(sp, paragraphs)
+                self.files[notes_part] = _write_xml(nroot)
+                return True
+            # 无 body 占位符的 notes：直接替换文本
+            return False
+        # 新建 notesSlide 部件
+        m = re.search(r"slide(\d+)\.xml$", part)
+        snum = int(m.group(1)) if m else (idx0 + 1)
+        existing = [int(x) for x in re.findall(r"notesSlide(\d+)\.xml", "\n".join(self.files.keys()))]
+        nnum = (max(existing) if existing else 0) + 1
+        notes_part = "ppt/notesSlides/notesSlide%d.xml" % nnum
+        self.files[notes_part] = _write_xml(_notes_xml(notes_text or ""))
+        # notesSlide rels
+        npairs = []
+        if self.has_notes_master:
+            npairs.append(("rId1", REL_NOTES_MASTER, "../notesMaster/notesMaster1.xml"))
+        npairs.append(("rId2", REL_SLIDE, "../slides/slide%d.xml" % snum))
+        self.files[self._rels_path(notes_part)] = _rel_xml(npairs)
+        self._ensure_override("/" + notes_part,
+                              "application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml")
+        # slide -> notesSlide 关系
+        if rels_root is None:
+            rels_root = ET.Element("{%s}Relationships" % REL_NS)
+        new_id = self._next_rid(rels)
+        rel = ET.SubElement(rels_root, "{%s}Relationship" % REL_NS)
+        rel.set("Id", new_id)
+        rel.set("Type", REL_NOTES)
+        rel.set("Target", "../notesSlides/notesSlide%d.xml" % nnum)
+        self._write_rels(part, rels_root)
+        return True
+
+    def adapt_replace_picture(self, idx0, file_path):
+        rid, part, root = self._slide_root(idx0)
+        pics = list(root.iter(P + "pic"))
+        if not pics:
+            return False
+        pic = pics[0]
+        blip = pic.find(P + "blipFill/" + A + "blip")
+        if blip is None:
+            return False
+        embed = blip.get(R + "embed")
+        rels_root, rels = self._read_rels(part)
+        if rels_root is None:
+            return False
+        target_rel = None
+        for rel in rels:
+            if rel.get("Id") == embed:
+                target_rel = rel
+                break
+        if target_rel is None:
+            return False
+        old_target = target_rel.get("Target") or ""
+        old_media = "ppt/" + old_target.replace("../", "")
+        old_ext = old_media.rsplit(".", 1)[-1].lower() if "." in old_media else "png"
+        new_ext = Path(file_path).suffix.lower().lstrip(".") or "png"
+        data = Path(file_path).read_bytes()
+        if new_ext == old_ext or (new_ext in ("jpg", "jpeg") and old_ext in ("jpg", "jpeg")):
+            self.files[old_media] = data
+        else:
+            new_media = self._add_media(file_path)  # 增加 ppt/media/imageN.ext
+            target_rel.set("Target", "../media/" + new_media.rsplit("/", 1)[-1])
+            self._write_rels(part, rels_root)
+        return True
+
+    def adapt_delete_slide(self, idx0):
+        if idx0 < 0 or idx0 >= len(self.slide_order):
+            return False
+        rid, part, sid = self.slide_order.pop(idx0)
+        # presentation.xml
+        pres = ET.fromstring(self.files["ppt/presentation.xml"])
+        lst = pres.find(P + "sldIdLst")
+        for e in list(lst):
+            if e.get(R + "id") == rid:
+                lst.remove(e)
+        self.files["ppt/presentation.xml"] = ET.tostring(pres, encoding="unicode")
+        # presentation rels
+        prels_root, prels = self._read_rels("ppt/presentation.xml")
+        for rel in list(prels):
+            if rel.get("Id") == rid:
+                prels_root.remove(rel)
+        self._write_rels("ppt/presentation.xml", prels_root)
+        # notes part
+        rels_root, rels = self._read_rels(part)
+        notes_part = None
+        if rels:
+            for rel in rels:
+                if (rel.get("Type") or "").endswith("/notesSlide"):
+                    notes_part = "ppt/" + (rel.get("Target") or "").replace("../", "")
+                    break
+        # content types: 移除 slide/notes override
+        ct = ET.fromstring(self.files["[Content_Types].xml"])
+        remove_names = {"/" + part}
+        if notes_part:
+            remove_names.add("/" + notes_part)
+        for o in list(ct.findall("{%s}Override" % CT_NS)):
+            if o.get("PartName") in remove_names:
+                ct.remove(o)
+        self.files["[Content_Types].xml"] = ET.tostring(ct, encoding="unicode")
+        for n in [part, self._rels_path(part)] + ([notes_part, self._rels_path(notes_part)] if notes_part else []):
+            if n in self.files:
+                del self.files[n]
+        return True
+
     def save(self, out_path):
         out = Path(out_path)
         if out.exists():
@@ -756,21 +1021,25 @@ def _set_picture(prs, slide, pic_file, right=True, caption=None, font_pt=None):
         def __init__(self, x, y, w, h):
             self.left, self.top, self.width, self.height = Emu(int(x)), Emu(int(y)), Emu(int(w)), Emu(int(h))
 
-    for ph in slide.shapes.placeholders:
+    for ph in list(slide.shapes.placeholders):
         if int(ph.placeholder_format.type) == PH_PICTURE:
-            # 插入前取几何（插入后占位符会失去 placeholder_format）
+            # 不用 insert_picture：它会用 a:srcRect 裁切填满占位符，且生成的 p:pic 无自身 xfrm
+            # （依赖版式占位符几何，WPS 等渲染器可能不绘制）。改为移除空占位符 + 显式等比适配加图。
             try:
-                left, top, width, height = _ph_geometry(slide, ph)
+                g = _ph_geometry(slide, ph)
+                left, top, width, height = g
             except Exception:  # noqa: BLE001
                 left = top = width = height = None
-            try:
-                ph.insert_picture(str(pic_file))
-            except Exception:  # noqa: BLE001
-                ph._element.getparent().remove(ph._element)  # noqa: SLF001
-                break
+            parent = ph._element.getparent()  # noqa: SLF001
+            if parent is not None:
+                parent.remove(ph._element)  # noqa: SLF001
             if left is None:
-                return None
-            return Placed(left, top, width, height)
+                break
+            box = {"x": int(left), "y": int(top), "w": int(width), "h": int(height)}
+            iw, ih = png_size(pic_file) or (1, 1)
+            x, y, w, h = fit_rect(box, iw, ih)
+            slide.shapes.add_picture(str(pic_file), Emu(x), Emu(y), Emu(w), Emu(h))
+            return Placed(x, y, w, h)
     W, H = prs.slide_width, prs.slide_height
     lb = LayoutBox(W / EMU_PER_IN, H / EMU_PER_IN)
     box = lb.body_box("right" if right else "full")
@@ -806,6 +1075,49 @@ def _ph_geometry(slide, ph):
     return _Emu(int(0.1 * W)), _Emu(int(0.3 * H)), _Emu(int(0.8 * W)), _Emu(int(0.6 * H))
 
 
+def _replace_existing_picture(slide, pic_file, log=None):
+    """adapt 的 replace_picture：删掉页上第一个图片/图片占位符，按原几何等比放入新图（不裁切）。"""
+    from pptx.util import Emu
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+    target = None
+    for sh in list(slide.shapes):
+        try:
+            if sh.shape_type == MSO_SHAPE_TYPE.PICTURE:
+                target = sh
+                break
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            if sh.is_placeholder and int(sh.placeholder_format.type) == PH_PICTURE:
+                target = sh
+                break
+        except Exception:  # noqa: BLE001
+            pass
+    if target is None:
+        if log is not None:
+            log.append("WARN replace_picture: no picture on slide; added fitted picture instead")
+        try:
+            prs_obj = slide.part.package.presentation_part.presentation
+        except Exception:  # noqa: BLE001
+            prs_obj = None
+        _set_picture(prs_obj, slide, pic_file, right=True)
+        return True
+    try:
+        g = _ph_geometry(slide, target)
+        left, top, width, height = [int(v) for v in g]
+    except Exception:  # noqa: BLE001
+        left, top, width, height = int(target.left or 0), int(target.top or 0), \
+            int(target.width or 0), int(target.height or 0)
+    parent = target._element.getparent()  # noqa: SLF001
+    if parent is not None:
+        parent.remove(target._element)  # noqa: SLF001
+    box = {"x": left, "y": top, "w": width, "h": height}
+    iw, ih = png_size(pic_file) or (1, 1)
+    x, y, w, h = fit_rect(box, iw, ih)
+    slide.shapes.add_picture(str(pic_file), Emu(x), Emu(y), Emu(w), Emu(h))
+    return True
+
+
 def _add_caption_textbox(slide, caption, left, top, width, height, font_pt):
     from pptx.util import Emu, Pt as _Pt
     box = slide.shapes.add_textbox(left, top + height, width, Emu(int(0.4 * EMU_PER_IN)))
@@ -827,7 +1139,22 @@ def _set_notes(prs_slide, notes_text):
         pass
 
 
-def _fill_slide(prs, slide, s, latin, ea, font_pt, title_pt, log):
+def _set_run_ea(run, ea):
+    """给 run 的 rPr 写入 a:ea（东亚字体），不破坏已有 latin。"""
+    rPr = run._r.get_or_add_rPr()  # noqa: SLF001
+    from pptx.oxml.ns import qn
+    el = rPr.find(qn("a:ea"))
+    if el is None:
+        el = rPr.makeelement(qn("a:ea"), {})
+        latin = rPr.find(qn("a:latin"))
+        if latin is not None:
+            latin.addnext(el)
+        else:
+            rPr.append(el)
+    el.set("typeface", ea)
+
+
+def _fill_slide(prs, slide, s, latin, ea, font_pt, title_pt, log, apply_fonts=False):
     from pptx.util import Pt as _Pt
     title_set = False
     if s.get("title"):
@@ -891,6 +1218,26 @@ def _fill_slide(prs, slide, s, latin, ea, font_pt, title_pt, log):
         r.font.bold = True
         r.font.size = _Pt2(title_pt or 28)
         log.append("slide[%s]: title via textbox (layout has no title ph)" % s.get("kind", ""))
+    if apply_fonts and latin:
+        for sh in slide.shapes:
+            if not sh.has_text_frame:
+                continue
+            for para in sh.text_frame.paragraphs:
+                for run in para.runs:
+                    try:
+                        run.font.name = latin
+                    except Exception:  # noqa: BLE001
+                        pass
+    if ea:
+        for sh in slide.shapes:
+            if not sh.has_text_frame:
+                continue
+            for para in sh.text_frame.paragraphs:
+                for run in para.runs:
+                    try:
+                        _set_run_ea(run, ea)
+                    except Exception:  # noqa: BLE001
+                        pass
     _set_notes(slide, s.get("notes") or "")
     return slide
 
@@ -898,7 +1245,8 @@ def _fill_slide(prs, slide, s, latin, ea, font_pt, title_pt, log):
 def build_generate_pptx(plan, out_path, facts, log):
     from pptx import Presentation
     template = plan.get("template", {}).get("path")
-    if template and Path(template).exists():
+    has_template = bool(template and Path(template).exists())
+    if has_template:
         prs = Presentation(template)
         log.append("template cloned: %s" % template)
     else:
@@ -913,13 +1261,20 @@ def build_generate_pptx(plan, out_path, facts, log):
     font = plan.get("font", {})
     font_pt = font.get("size_body", 18)
     title_pt = font.get("size_title", 28)
+    # 有模板：默认继承模板字号层级与主题字体（不覆盖）；仅 override_template=True 时应用 plan.font
+    inherit = has_template and not font.get("override_template", False)
+    size_body = None if inherit else font_pt
+    size_title = None if inherit else title_pt
+    if inherit:
+        log.append("template typography inherited (size_body/size_title not applied); set font.override_template=true to override")
     layout_map = plan.get("template", {}).get("layout_map")
+    apply_fonts = not has_template
     for s in plan["slides"]:
         role = s.get("role", "content")
         lay = _pick_layout(prs, role, layout_map)
         slide = prs.slides.add_slide(lay)
         _fill_slide(prs, slide, s, font.get("latin", "Arial"), font.get("east_asian", None),
-                    font_pt, title_pt, log)
+                    size_body, size_title, log, apply_fonts=apply_fonts)
         log.append("slide added: role=%s layout=%s title=%s" % (role, lay.name, (s.get("title") or "")[:40]))
     prs.save(str(out_path))
     return out_path
@@ -948,36 +1303,125 @@ def build_adapt_pptx(plan, out_path, facts, log):
             elif t == "set_notes":
                 _set_notes(slide, act.get("text", ""))
             elif t == "set_caption":
-                for ph in slide.shapes.placeholders:
-                    if int(ph.placeholder_format.type) == PH_SUBTITLE or (
-                            int(ph.placeholder_format.type) == PH_BODY and ph.placeholder_format.idx == 1):
-                        ph.text = act.get("text", "")
+                ph = None
+                for p in slide.shapes.placeholders:
+                    if int(p.placeholder_format.type) == PH_SUBTITLE:
+                        ph = p
                         break
+                if ph is None:
+                    for p in slide.shapes.placeholders:
+                        if int(p.placeholder_format.type) in (PH_BODY, PH_OBJECT) and (p.placeholder_format.idx or 0) >= 2:
+                            ph = p
+                            break
+                if ph is None:
+                    for p in slide.shapes.placeholders:
+                        if int(p.placeholder_format.type) in (PH_BODY, PH_OBJECT) and (p.placeholder_format.idx or 0) == 1:
+                            ph = p
+                            break
+                if ph is not None:
+                    ph.text = act.get("text", "")
             elif t == "replace_picture":
-                _set_picture(slide, act.get("file"), right=True)
+                _replace_existing_picture(slide, act.get("file"), log)
             elif t == "delete_slide":
                 rId = prs.slides._sldIdLst[idx].get(R + "id")  # noqa: SLF001
                 prs.part.drop_rel(rId)
                 prs.slides._sldIdLst.remove(prs.slides._sldIdLst[idx])  # noqa: SLF001
+                log.append("adapt slide %d: delete_slide" % (idx + 1))
                 break
             log.append("adapt slide %d: %s" % (idx + 1, t))
     prs.save(str(out_path))
     return out_path
 
 
+def apply_edits_stdlib(deck, plan, log):
+    """纯标准库 OOXML 的 adapt：与 python-pptx 路径同语义（文本/备注/换图/删页）。"""
+    for edit in plan.get("edits", []):
+        idx = int(edit.get("slide", 0)) - 1
+        if idx < 0 or idx >= len(deck.slide_order):
+            log.append("WARN edit slide index out of range: %s" % edit.get("slide"))
+            continue
+        for act in edit.get("actions", []):
+            t = act.get("type")
+            ok = False
+            if t == "set_title":
+                ok = deck.adapt_set_title(idx, act.get("text", ""))
+            elif t == "set_body":
+                ok = deck.adapt_set_body(idx, _normalize_bullets(act.get("paragraphs", [])))
+            elif t == "set_notes":
+                ok = deck.adapt_set_notes(idx, act.get("text", ""))
+            elif t == "set_caption":
+                ok = deck.adapt_set_caption(idx, act.get("text", ""))
+            elif t == "replace_picture":
+                ok = deck.adapt_replace_picture(idx, act.get("file"))
+            elif t == "delete_slide":
+                ok = deck.adapt_delete_slide(idx)
+                if ok:
+                    log.append("adapt slide %d: delete_slide" % (idx + 1))
+                break
+            else:
+                log.append("WARN unknown action type: %s" % t)
+            log.append("adapt slide %d: %s ok=%s (stdlib)" % (idx + 1, t, bool(ok)))
+    return deck
+
+
+def read_master_font_sizes(template_path):
+    """从模板 slideMaster 的 txStyles 读 title/body lvl1 字号（pt）。失败返回 None。"""
+    try:
+        with zipfile.ZipFile(template_path) as zf:
+            names = [n for n in zf.namelist() if re.match(r"ppt/slideMasters/slideMaster\d+\.xml$", n)]
+            if not names:
+                return None
+            root = ET.fromstring(zf.read(names[0]))
+        ts = root.find(P + "txStyles")
+        if ts is None:
+            return None
+
+        def lvl1_sz(style_tag):
+            st = ts.find(P + style_tag)
+            if st is None:
+                return None
+            for ppr in st.iter(A + "lvl1pPr"):
+                d = ppr.find(A + "defRPr")
+                if d is not None and d.get("sz"):
+                    return int(d.get("sz")) / 100.0
+            return None
+
+        t = lvl1_sz("titleStyle")
+        b = lvl1_sz("bodyStyle")
+        return {"title_pt": t, "body_pt": b} if (t or b) else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def build_stdlib(plan, out_path, facts, log):
     template = plan.get("template", {}).get("path")
     work = Path(out_path).parent / "fallback_work"
-    deck = FallbackDeck(template, work)
     font = plan.get("font", {})
     font_pt = font.get("size_body", 18)
     title_pt = font.get("size_title", 28)
-    latin = font.get("latin", "Arial")
-    ea = font.get("east_asian")
+    has_template = bool(template and Path(template).exists())
     if plan.get("mode") == "adapt":
-        for edit in plan.get("edits", []):
-            log.append("fallback adapt (text/notes only): %s" % json.dumps(edit, ensure_ascii=False)[:120])
-        raise RuntimeError("adapt mode requires python-pptx; fallback supports generate only")
+        if not has_template:
+            raise RuntimeError("adapt mode requires template/starting deck path")
+        deck = FallbackDeck(template, work, keep_slides=True)
+        apply_edits_stdlib(deck, plan, log)
+        deck.save(out_path)
+        return out_path
+    deck = FallbackDeck(template, work)
+    # 有模板：默认继承主题字体（latin 留空 = 不写 a:latin，走主题 minor/major）；可用 latin_override 强制
+    if has_template:
+        latin = font.get("latin_override", "")
+        if not font.get("override_template", False):
+            ms = read_master_font_sizes(template)
+            if ms:
+                if ms.get("body_pt"):
+                    font_pt = min(int(round(ms["body_pt"])), 28)
+                if ms.get("title_pt"):
+                    title_pt = min(int(round(ms["title_pt"])), 36)
+                log.append("fallback inherits template txStyles sizes (clamped): title=%s body=%s" % (title_pt, font_pt))
+    else:
+        latin = font.get("latin", "Arial")
+    ea = font.get("east_asian") or None
     for s in plan["slides"]:
         role = s.get("role", "content")
         pic = s.get("figure") or {}
@@ -1022,12 +1466,27 @@ def load_plan(path):
     return json.loads(p.read_text(encoding="utf-8-sig"))
 
 
+def part_hashes(path):
+    """ppt/(slideMasters|slideLayouts|theme)/*.xml 的 sha256；非 pptx 返回 None。"""
+    out = {}
+    try:
+        with zipfile.ZipFile(path) as zf:
+            for n in zf.namelist():
+                if re.match(r"ppt/(slideMasters|slideLayouts|theme)/[^/]+\.xml$", n):
+                    out[n] = hashlib.sha256(zf.read(n)).hexdigest()
+    except Exception:  # noqa: BLE001
+        return None
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--plan", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--template")
     ap.add_argument("--facts")
+    ap.add_argument("--profile")
+    ap.add_argument("--max-slides", type=int, default=None)
     ap.add_argument("--work", default=None)
     ap.add_argument("--version", default="1")
     ap.add_argument("--force-stdlib", action="store_true")
@@ -1041,6 +1500,28 @@ def main():
         facts = load_plan(args.facts)
         plan["facts_path"] = args.facts
     resolve_figures(plan, facts)
+
+    template = plan.get("template", {}).get("path")
+    has_template = bool(template and Path(template).exists())
+
+    # ---- 页数上限保护（方向：固定页数约束） ----
+    max_slides = args.max_slides
+    if max_slides is None:
+        max_slides = (plan.get("deck_meta") or {}).get("max_slides")
+    if plan.get("mode") != "adapt" and max_slides:
+        try:
+            max_slides = int(max_slides)
+        except Exception:  # noqa: BLE001
+            max_slides = None
+        if max_slides and len(plan.get("slides", [])) > max_slides:
+            print("FATAL plan has %d slides > max_slides=%d. Merge/remove pages (e.g. compress method/limitations, "
+                  "merge result pages) or split into two decks; refusing to build." % (
+                      len(plan.get("slides", [])), max_slides), file=sys.stderr)
+            sys.exit(3)
+
+    # ---- 模板部件哈希（构建前） ----
+    tpl_hashes = part_hashes(template) if has_template else None
+
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     log = []
@@ -1073,12 +1554,41 @@ def main():
         else:
             print("FATAL build failed: %s" % e, file=sys.stderr)
             sys.exit(2)
+
+    # ---- 模板完整性（构建后哈希比对） ----
+    ti = {"checked": bool(tpl_hashes), "ok": None, "changed_parts": [], "missing_parts": []}
+    if tpl_hashes:
+        out_hashes = part_hashes(out_path) or {}
+        for part, h in tpl_hashes.items():
+            if part not in out_hashes:
+                ti["missing_parts"].append(part)
+            elif out_hashes[part] != h:
+                ti["changed_parts"].append(part)
+        ti["ok"] = not ti["changed_parts"] and not ti["missing_parts"]
+        if not ti["ok"]:
+            log.append("FATAL template integrity violated: changed=%s missing=%s" % (
+                ti["changed_parts"], ti["missing_parts"]))
+
+    # ---- 实际幻灯片页数（从输出文件数） ----
+    try:
+        out_hashes2 = out_path.read_bytes()
+        with zipfile.ZipFile(out_path) as zf:
+            actual_slides = len([n for n in zf.namelist() if re.match(r"ppt/slides/slide\d+\.xml$", n)])
+    except Exception:  # noqa: BLE001
+        actual_slides = None
+
     log_path = out_path.parent / ("build_log_v%s.json" % args.version)
-    log_path.write_text(json.dumps({"version": args.version, "engine": engine, "log": log},
-                                   ensure_ascii=False, indent=1), encoding="utf-8")
-    print("OK %s engine=%s slides=%d" % (out_path, engine,
-          len(plan.get("slides", [])) if plan.get("mode") != "adapt" else len(plan.get("edits", []))))
-    for l in log:
+    log_path.write_text(json.dumps({
+        "version": args.version, "engine": engine, "log": log,
+        "template_integrity": ti, "actual_slides": actual_slides,
+        "max_slides": max_slides, "profile": args.profile,
+    }, ensure_ascii=False, indent=1), encoding="utf-8")
+    if ti["checked"] and not ti["ok"]:
+        print("FATAL template integrity violated: changed=%s missing=%s" % (
+            ti["changed_parts"], ti["missing_parts"]), file=sys.stderr)
+        sys.exit(4)
+    print("OK %s engine=%s slides_out=%s template_ok=%s" % (out_path, engine, actual_slides, ti["ok"]))
+    for l in log[-8:]:
         print("LOG", l)
     print(str(log_path))
 

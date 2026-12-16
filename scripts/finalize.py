@@ -1,27 +1,32 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""finalize.py — 汇总全部产物到 /app/output，写出 result.json（含 case_id 与
-output_contract 全部字段）。
+"""finalize.py (v2) — 汇总全部产物到 out-dir，写出 result.json（case_id + output_contract 全字段）。
 
 用法:
-    python3 finalize.py --case /input/case.json --result-fields RESULT_FIELDS.json
-        --deck deck_final.pptx --evidence evidence_map.json --verify verify_report.json
-        --change-log change_log.json --out-dir /app/output [--previews DIR] [--facts F] [--plan P]
+    python3 finalize.py --case /input/case.json --result-fields RESULT_FIELDS.json \
+        --deck deck_final.pptx --evidence evidence_map.json --verify verify_report.json \
+        --change-log change_log.json --out-dir /app/output \
+        [--previews DIR] [--facts F] [--plan P] [--profile F] [--export-check F] \
+        [--run-log run_log.jsonl] [--diff diff_v2.json ...]
 
-行为:
-  - 从 case.json 读取 case_id（case_id/id/caseId 键）与 output_contract；
-  - result_fields.json 由 Agent 按 contract 字段逐一填写（文件路径/字符串/数值）；
-  - 脚本校验字段齐全与文件存在，合并标准字段（status/checks/sources/uncertainty/
-    change_records/artifacts），缺失字段如实写入 missing_fields；
-  - 复制 deck、预览、日志等到 out-dir（幂等）。
-退出码: 0 成功; 1 缺字段或文件缺失（result.json 仍会写出，status 标记 partial）。
+v2 变更:
+  - output_contract 多形状解析：dict(name->spec) / 字段名列表 / 对象列表(name|field|key|path) /
+    嵌套 fields|required|properties|outputs|schema；
+  - 契约字段缺失给逐项修复提示（missing_fields），不静默跳过；
+  - 产物登记：template_profile.json / export_check.json / diff_*.json / run_log.jsonl 一并复制并登记；
+  - checks 汇总 numbers/structure(verify_report) 与 template/export(export_check)。
+退出码: 0 完整；1 缺字段/缺文件或 status!=complete（result.json 仍会写出）。
 """
 import argparse
 import json
 import shutil
+import sys
 from pathlib import Path
 
 STATUS_VALUES = ("complete", "partial", "failed")
+META_KEYS = {"description", "desc", "notes", "note", "type", "version", "title", "schema",
+             "contract_version", "instructions", "help", "comment"}
+NAME_KEYS = ("name", "field", "key", "id", "output", "artifact")
 
 
 def load_json(path, required=False):
@@ -36,19 +41,96 @@ def load_json(path, required=False):
 def find_case_id(case):
     if not isinstance(case, dict):
         return None
-    for k in ("case_id", "caseId", "id"):
-        if k in case and isinstance(case[k], (str, int)):
-            return str(case[k])
+    for k in ("case_id", "caseId", "id", "task_id", "taskId"):
+        v = case.get(k)
+        if isinstance(v, (str, int)):
+            return str(v)
+    inner = case.get("case")
+    if isinstance(inner, dict):
+        for k in ("case_id", "caseId", "id"):
+            if inner.get(k) is not None:
+                return str(inner[k])
     return None
 
 
 def find_contract(case):
     if not isinstance(case, dict):
         return None
-    for k in ("output_contract", "contract", "outputs", "result_schema"):
-        if k in case:
+    for k in ("output_contract", "outputContract", "contract", "outputs", "result_schema",
+              "resultSchema", "output_schema"):
+        if k in case and case[k] is not None:
             return case[k]
     return None
+
+
+def parse_contract(contract):
+    """返回 [{name, required, spec}]；兼容多种形状。"""
+    fields = []
+
+    def add(name, required=True, spec=""):
+        if not name or not isinstance(name, str):
+            return
+        fields.append({"name": name.strip(), "required": bool(required),
+                       "spec": spec if isinstance(spec, str) else json.dumps(spec, ensure_ascii=False)[:200]})
+
+    def walk(obj, depth=0):
+        if depth > 4 or obj is None:
+            return
+        if isinstance(obj, str):
+            add(obj)
+            return
+        if isinstance(obj, list):
+            for it in obj:
+                if isinstance(it, str):
+                    add(it)
+                elif isinstance(it, dict):
+                    nm = None
+                    for k in NAME_KEYS:
+                        if isinstance(it.get(k), str):
+                            nm = it[k]
+                            break
+                    if nm is None and isinstance(it.get("path"), str):
+                        nm = it["path"].rstrip("/").rsplit("/", 1)[-1]
+                    req = it.get("required", True)
+                    add(nm, req, it.get("description") or it.get("type") or it)
+                else:
+                    walk(it, depth + 1)
+            return
+        if isinstance(obj, dict):
+            # 包装键：字段集合在子结构中
+            wrapper_hit = False
+            for wk in ("fields", "required", "required_fields", "properties", "outputs",
+                       "result_fields", "resultFields", "schema", "items"):
+                if wk in obj and isinstance(obj[wk], (list, dict)):
+                    if wk == "required" and isinstance(obj[wk], list) and wk in obj and len(obj) <= 3:
+                        walk(obj[wk], depth + 1)
+                        wrapper_hit = True
+                        break
+                    walk(obj[wk], depth + 1)
+                    wrapper_hit = True
+                    break
+            if wrapper_hit:
+                return
+            for k, v in obj.items():
+                if k in META_KEYS:
+                    continue
+                if isinstance(v, dict):
+                    req = v.get("required", True)
+                    add(k, req, v.get("type") or v.get("description") or v)
+                else:
+                    add(k, True, v)
+            return
+
+    walk(contract)
+    # 去重保持顺序
+    seen = set()
+    out = []
+    for f in fields:
+        if f["name"] in seen:
+            continue
+        seen.add(f["name"])
+        out.append(f)
+    return out
 
 
 def main():
@@ -63,6 +145,10 @@ def main():
     ap.add_argument("--previews")
     ap.add_argument("--facts")
     ap.add_argument("--plan")
+    ap.add_argument("--profile")
+    ap.add_argument("--export-check")
+    ap.add_argument("--run-log")
+    ap.add_argument("--diff", action="append", default=[])
     args = ap.parse_args()
 
     out_dir = Path(args.out_dir)
@@ -75,86 +161,116 @@ def main():
 
     case_id = find_case_id(case)
     contract = find_contract(case)
+    contract_fields = parse_contract(contract)
 
-    missing_files, missing_fields = [], []
+    missing_files, missing_fields, missing_hints = [], [], []
     result = {"case_id": case_id or "unknown"}
 
-    # contract 字段
-    if isinstance(contract, dict):
-        for k in contract:
-            v = fields.get(k, None)
-            if v is None:
-                missing_fields.append(k)
-            else:
-                result[k] = v
-    # 标准字段
-    for k in ("status",):
-        if k in fields:
-            result[k] = fields[k] if fields[k] in STATUS_VALUES else "partial"
-    result.setdefault("status", "complete" if not missing_fields else "partial")
+    # 契约字段（先按原名，再按归一化别名找）
+    norm_fields = {}
+    for k, v in fields.items():
+        norm_fields[k.lower().replace("-", "_").replace(" ", "_")] = v
+    for f in contract_fields:
+        name = f["name"]
+        val = fields.get(name, None)
+        if val is None:
+            val = norm_fields.get(name.lower().replace("-", "_").replace(" ", "_"))
+        if val is None or val == "" or val == []:
+            if f["required"]:
+                missing_fields.append(name)
+                missing_hints.append("fill result_fields['%s'] (spec: %s)" % (name, f.get("spec", "")[:80]))
+        else:
+            result[name] = val
 
-    # 复制与登记产物
+    # status
+    status = fields.get("status", None)
+    if status not in STATUS_VALUES:
+        status = "complete" if not missing_fields else "partial"
+    result["status"] = status
+
+    # 产物复制
     deck = Path(args.deck)
     if deck.exists():
-        dest = out_dir / ("deck_final.pptx" if deck.suffix.lower() in (".pptx",) else deck.name)
+        dest = out_dir / ("deck_final.pptx" if deck.suffix.lower() == ".pptx" else deck.name)
         if dest.resolve() != deck.resolve():
             shutil.copy2(deck, dest)
         result["deck"] = dest.name
     else:
         missing_files.append(str(deck))
-        result["status"] = "failed"
 
     previews = []
     if args.previews and Path(args.previews).exists():
         pdir = Path(args.previews)
         pdest = out_dir / "previews"
         pdest.mkdir(exist_ok=True)
+        n = 0
         for f in sorted(pdir.iterdir()):
             if f.is_file() and f.suffix.lower() in (".png", ".pdf"):
                 shutil.copy2(f, pdest / f.name)
                 previews.append("previews/" + f.name)
+                n += 1
+                if n >= 60:
+                    break
     result["previews"] = previews
 
+    copied = {}
     for name, src in (("evidence_map.json", args.evidence), ("verify_report.json", args.verify),
                       ("change_log.json", args.change_log), ("facts.json", args.facts),
-                      ("plan.json", args.plan)):
-        if src:
-            sp = Path(src)
-            if sp.exists():
-                shutil.copy2(sp, out_dir / name)
+                      ("plan.json", args.plan), ("template_profile.json", args.profile),
+                      ("export_check.json", args.export_check), ("run_log.jsonl", args.run_log)):
+        if src and Path(src).exists():
+            shutil.copy2(src, out_dir / name)
+            copied[name] = True
+    diff_files = []
+    for d in args.diff or []:
+        if d and Path(d).exists():
+            shutil.copy2(d, out_dir / Path(d).name)
+            diff_files.append(Path(d).name)
+
     result["evidence_map"] = "evidence_map.json" if evidence else None
     result["verify_report"] = "verify_report.json" if verify else None
+    result["export_check"] = "export_check.json" if copied.get("export_check.json") else None
+    result["template_profile"] = "template_profile.json" if copied.get("template_profile.json") else None
+    result["run_log"] = "run_log.jsonl" if copied.get("run_log.jsonl") else None
+    result["diff_files"] = diff_files
     result["change_records"] = change_log if isinstance(change_log, list) else None
     result["sources"] = (evidence or {}).get("source_file")
     result["uncertainty"] = fields.get("uncertainty", []) or []
-    render_status = "skipped"
-    if verify.get("render"):
-        render_status = verify["render"].get("status", "skipped")
-    result["checks"] = [
-        dict(name="numbers_verbatim", passed=not bool(verify.get("critical")),
-             detail=verify.get("checks")),
-        dict(name="render", status=render_status,
-             detail=verify.get("render")),
-    ]
+    result["checks"] = {
+        "content": {"passed": not bool(verify.get("critical")),
+                    "detail": verify.get("checks"), "critical": verify.get("critical", []),
+                    "warnings": (verify.get("warnings") or [])[:10]},
+    }
+    if args.export_check and Path(args.export_check).exists():
+        ec = load_json(args.export_check) or {}
+        result["checks"]["template_export"] = {
+            "status": ec.get("status"),
+            "template_integrity_ok": (ec.get("checks", {}).get("template_integrity", {}) or {}).get("ok"),
+            "render_status": (ec.get("checks", {}).get("render", {}) or {}).get("status"),
+            "critical": ec.get("critical", []),
+            "warnings": (ec.get("warnings") or [])[:10],
+        }
+
     if missing_fields:
         result["missing_fields"] = missing_fields
-        result["status"] = "partial" if result["status"] != "failed" else result["status"]
+        result["missing_hints"] = missing_hints
+        if result["status"] != "failed":
+            result["status"] = "partial"
     if missing_files:
         result["missing_files"] = missing_files
         result["status"] = "failed"
 
     out_json = out_dir / "result.json"
     out_json.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
-    print("OK status=%s case_id=%s contract_fields=%d missing_fields=%d missing_files=%d"
-          % (result["status"], result["case_id"], len(contract or {}), len(missing_fields), len(missing_files)))
-    for m in missing_fields:
-        print("MISSING_FIELD", m)
+    print("OK status=%s case_id=%s contract_fields=%d missing_fields=%d missing_files=%d previews=%d" % (
+        result["status"], result["case_id"], len(contract_fields), len(missing_fields),
+        len(missing_files), len(previews)))
+    for h in missing_hints:
+        print("MISSING_HINT", h)
     for m in missing_files:
         print("MISSING_FILE", m)
     print(str(out_json))
-    sys_exit = 0 if not (missing_fields or missing_files) else 1
-    import sys
-    sys.exit(sys_exit)
+    sys.exit(0 if not (missing_fields or missing_files) and result["status"] != "failed" else 1)
 
 
 if __name__ == "__main__":
