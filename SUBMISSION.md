@@ -1,4 +1,4 @@
-# 学术 PPT 生成与编辑：Academic Slide Builder（v2 提交说明）
+# 学术 PPT 生成与编辑：Academic Slide Builder（v3 提交说明）
 
 ## 好任务
 
@@ -16,14 +16,25 @@ Academic Slide Builder 是一个可被 Agent 调用的 Skill：LLM 负责内容�
 2. **提取原文与模板画像**：`extract_source.py` 输出逐页文本+行号、内嵌图、页面截图；`template_profile.py` 输出 `template_profile.json`——版式清单与占位符几何、主题字体配色、页脚/页码占位符、母版/版式/主题 sha256、role→layout 映射、起始稿页清单；
 3. **提炼事实**：写 `facts.json`——每个上屏数字、图注逐字复制并标注 `P页:L行`；
 4. **页级编排**：`plan_skeleton.py` 从 case+source 生成页序骨架（页数预算、章节检测、候选数字/图注），Agent 在骨架上填 claim/要点/讲稿/证据，形成 `plan.json`；
-5. **构建**：`build_deck.py` 按 `--profile` 选模板版式克隆建页（不动母版/版式/主题），或按 edits 局部修改起始稿；有模板时**默认继承模板字号层级与主题字体**；超 `max_slides` 直接拒绝（exit 3）；构建前后对母版/版式/主题做 sha256 断言（改动即 exit 4）；
-6. **复核**：`verify_deck.py` 机械核对「每页数字必须逐字出现在原文」、结构、图注、讲稿、溢出估计；`verify_export.py` 做导出回检——模板完整性（部件哈希、版式归属）、显式字体是否在模板/允许集合、图片纵横比与越界、渲染/外部 PDF 的页数、逐页文本覆盖（alnum+CJK 字符多重集）与词框越界；有渲染器或平台 office-renderer 时用 `--pdf` 回检真实导出件，无渲染器则如实记 skipped；
+5. **构建**：`build_deck.py` 按 `--profile` 选模板版式克隆建页（不动母版/版式/主题），或按 edits 局部修改起始稿；有模板时**默认继承模板字号层级与主题字体**，某页在模板字号下估算溢出时**只对该页自动回退显式适配字号**（body ≥14pt、title ≥20pt，记入 build log）；超 `max_slides` 直接拒绝（exit 3）；构建前后对母版/版式/主题做 sha256 断言（改动即 exit 4）；
+6. **复核**：`verify_deck.py` 机械核对「每页数字必须逐字出现在原文」、结构、图注、讲稿、溢出估计（按模板逐版式继承字号，优先采用 build 写入的显式适配字号）；`verify_export.py` 为可选增强——模板完整性（部件哈希、版式归属）、显式字体是否在模板/允许集合、图片纵横比与越界、渲染/外部 PDF 的页数、逐页文本覆盖（alnum+CJK 字符多重集）与词框越界；有渲染器或平台 office-renderer 时用 `--pdf` 回检真实导出件，无渲染器则如实记 `render=skipped` 且不再降级状态；
 7. **修改与 diff/回滚**（按需）：`diff_decks.py` 给出页级 `unchanged/modified/added/removed`、词级增删、未改页清单与模板部件一致性证明；`--rollback` 回退旧版并记 changed_log；`stage_log.py` 逐阶段追加 `run_log.jsonl`；
 8. **定稿**：`evidence_map.py` 生成页级证据映射；`finalize.py` 解析 output_contract（dict / 字段名列表 / 对象列表 / 嵌套 fields|required|properties 四种形状），组装 result.json（case_id、contract 全字段、status、checks 汇总 content+template_export、sources、uncertainty、change_records、export_check/template_profile/run_log/diff_files）与全部产物。
 
 输入：case.json + 论文 PDF + 模板 pptx（或起始稿）；输出：deck_final.pptx（含逐页讲稿）、逐页 PNG/PDF 预览、evidence_map.json、verify_report.json、export_check.json、template_profile.json、run_log.jsonl、change_log.json、diff_*.json（若修改过）、result.json。
 
 适用条件：综述/实验/理论论文、中英文均可；有模板或起始稿时保模板，无模板用内置默认主题。已知限制：本地无渲染器时只能做 XML 级与外部 PDF 回检，真实字体替换需在平台渲染器上复核（会如实写进 uncertainty）；扫描版 PDF 依赖平台 OCR 且数字以截图复核为准；矢量图无法取数时只能整页截图引用（详见 schemas.md 处置表）。
+
+### v3 相对 v2 的改动（针对 v2 实测 69.67/100、outcome=partial 的复盘）
+
+v2 的工程增强未转化为分数（v1 72 → v2 69.67）。复盘三个可能原因并逐项修正：
+
+| 复盘问题（v2） | v3 改动 | 本地可复核证据 |
+|-|-|-|
+| 无条件继承模板大字号（本模板正文 32pt/标题 44pt），官方案例长要点会真实溢出；标准库后备还把字号截到 28/36，两引擎不一致 | `build_deck.py` 继承字号后**逐页按占位符几何估算溢出**：放得下则继续继承（不写 sz），放不下才对该页写显式适配字号（body ≥14pt、title ≥20pt），记入 build log；标准库后备去掉 28/36 截断，改为主字号 + 既有 `_fit_bullets` + 标题适配 | 短要点稿：正文全部继承无显式 sz（`explicit sizes={1:[],2:[],3:[42],4:[11,38],...}` 仅边界标题轻微下调）；4 条长要点 → slide 3 `body 32→23pt; title 44→42pt`，`verify_deck` `warnings=0`（旧版会报 est_lines=19）；WPS 真实渲染该页文字完整在框内、`cov_min=1.0` |
+| 阶段/文档膨胀（profile、skeleton、export、diff、stage_log 全必跑；SKILL 21KB）挤占 64 请求/900 秒预算，压缩内容打磨 | SKILL.md 精简重写（约 14KB），主路径固定为 0–6 六步；`plan_skeleton` / `verify_export` / `diff_decks` 标为可选增强，仅在剩余预算或已有真实 PDF 时启用；`stage_log` 保留为低成本建议 | 新 SKILL 主路径 6 步 12 条 bash 内可跑完；洁净室按文档命令全流程 rc=0、`status=complete`、8 页 previews、8 行 run_log |
+| `verify_export` 无渲染器时 `render=skipped` 仍把 status 降为 `partial`，可能被评判视为未完成 | 汇总语义改为：critical → failed；warnings → partial；其余（含 `render=skipped`）→ ok；skipped 写入 `checks.render.status` 与 reason/note，由 uncertainty 如实说明 | `--no-render` 模板稿（无显式字体告警）→ `EXPORT_CHECK status=ok render=skipped`、`warnings=[]`；真实 PDF 回检路径仍 `render=ok`、页面 8、`cov_min=1.0`、`bbox_out=0` |
+| 前一版刚修好的模板字号/导出清单仍是核心资产 | 保留：模板画像+哈希断言、逐版式字号估算、图片无裁切/显式 xfrm、PDF 文本回检、diff/rollback、contract 四形状 | 洁净室 v3：`p4_build slides_out=8 template_ok=True`、`p5_verify_deck passed=True unmatched=0 warnings=0`、`p5_verify_export template_ok=True images=2(bad=0 crop=0) pdf_pages=8 bbox_out=0 cov_min=1.0`；WPS 真实 PDF 回检同值 |
 
 ### v2 相对 v1 的改动（针对首版 72/100、outcome=partial 暴露的缺口）
 

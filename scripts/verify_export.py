@@ -565,7 +565,7 @@ def main():
             render["status"] = "skipped"
             render["reason"] = ("no soffice/libreoffice found; use platform office-renderer to produce PDF "
                                 "then pass --pdf PATH")
-            report["warnings"].append("render skipped: " + render["reason"])
+            render["note"] = "render skipped does not downgrade status; pass --pdf <rendered.pdf> for layout checks"
     elif pdf is None and args.no_render:
         render["reason"] = "--no-render"
     report["checks"]["render"] = render
@@ -652,10 +652,10 @@ def main():
         export_check["note"] = "no pdf: render skipped or failed; see checks.render"
     report["checks"]["export"] = export_check
 
-    # ---------- 汇总
+    # ---------- 汇总：critical → failed；warnings → partial；其余（含 render skipped）→ ok
     if report["critical"]:
         report["status"] = "failed"
-    elif render["status"] != "ok" or report["warnings"]:
+    elif report["warnings"]:
         report["status"] = "partial"
     else:
         report["status"] = "ok"

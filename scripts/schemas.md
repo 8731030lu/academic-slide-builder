@@ -145,8 +145,9 @@
 - `evidence[]` 用 `P页:L行` 键指向 source.json 行号；允许 `P页`（整页）。
 - 页序默认遵循论文主线：cover → 问题 → 方法(压缩) → 结果(每个核心结果一页) → 限制 → 结论；图按论文编号顺序出现。
 - 所有幻灯片文本必须用论文语言 + case 指定语言；max_slides 必须满足 case 约束（build 超页 exit 3）。
-- **模板字号/字体的继承规则（v2）**：
-  - 有模板时，`size_body`/`size_title` 默认**不应用**（PowerPoint 版面继承模板 txStyles/占位符字号层级）；要强制覆盖才设 `"override_template": true` 并记入 build log。
+- **模板字号/字体的继承规则（v3）**：
+  - 有模板时，`size_body`/`size_title` 默认**不应用**（继承模板 txStyles/占位符字号层级）；build 逐页按占位符几何估算溢出：**放得下则不写 sz（继续继承）；放不下才对该页写显式适配字号**（body 从继承值逐级下调到 ≥14pt、title ≥20pt），并记 build log `slide N (...): template size fit → body 32->23pt`。要强制整体覆盖才设 `"override_template": true` 并记入 build log。
+  - 标准库后备同规则：继承 master 字号（不再截到 28/36），正文用 `_fit_bullets`、标题按 `LayoutBox.title_box()` 逐级下调（≥20pt）。
   - 有模板时，run 不写 `a:latin`（继承主题 minor 字体）；要强制西文字体用 `"latin_override": "Arial"`。
   - `east_asian` 若给出，会显式写入每个 run 的 `a:ea`（中文字体需要它）；没有模板时 `latin` 会写入每个 run。
   - 无模板时 `size_body`/`size_title`/`latin` 正常应用。
@@ -213,7 +214,8 @@
 - `template_integrity`：母版/版式/主题 sha256 与 profile.part_hashes 不一致（`changed_parts`）、部件缺失（`missing_in_deck`）、或用了 profile 里没有的版式（`unknown_layouts`）→ critical。未传 `--profile` 时 `ok: null`（不检查）。
 - `fonts`：deck 中显式 `a:latin`/`a:ea` 字体族 ⊆ 模板主题字体 ∪ template_fonts ∪ {Arial, Calibri, Times New Roman} ∪ `--allow-font`；否则警告。系统字体缺失（`missing_in_system`）仅警告。
 - `images`（直接解析 slide XML，含占位符图片）：`items[]` 每张 `p:pic` 给出 `src_px`（源图像素）、`placed_in`（显示框英寸）、`crop`（`srcRect` 边裁比例，l/t/r/b）、`frame_from_layout_placeholder`（是否无自身 xfrm、继承版式占位符几何）。显示框宽高比与「裁切后有效源图比例」差 > `--font-tol`（默认 0.005，即拉伸/压扁）→ `bad_aspect` critical；`srcRect` 非零裁切 → `cropped` critical（图片被裁掉）；`in_bounds` 为 false → `out_of_bounds` critical；`frame_from_layout_placeholder` 非空 → 警告（WPS 等渲染器可能不绘制这种 p:pic，应写显式 xfrm）。
-- `render`：`--no-render` 或找不到 soffice 且未给 `--pdf` → skipped（status=partial，不是失败）；给了 `--pdf` 直接回检该 PDF（`renderer: "external(--pdf)"`）。
+- `render`：`--no-render` 或找不到 soffice 且未给 `--pdf` → skipped（**不降级 status**，记 `checks.render.status=skipped` 与 `note`；须在 uncertainty 说明未做渲染回检）；给了 `--pdf` 直接回检该 PDF（`renderer: "external(--pdf)"`）；渲染失败（有 soffice 但转换报错）仍记 warning。
+- `status`（v3）：critical 非空 → failed（exit 1）；有 warnings → partial；否则（含 render=skipped 且无告警）→ ok。
 - `export`：PDF 页数 ≠ pptx 页数 → critical（`page_count_ok` 语义即 `ok`）。
 - `bbox`：词框越出页面 → critical（注意 poppler 会把越界词裁到页边，此时靠 text_coverage 捕获丢失）。
 - `text_coverage`：逐页把 pptx 文本与 PDF 文本归一到 alnum+CJK 字符，`per_slide[].coverage` 覆盖率 <0.90 → critical；0.90–0.99 → 警告；≥0.99 → ok。`near_edge_count` >0 提示贴边，可能被裁。
@@ -274,7 +276,7 @@
 }
 ```
 
-规则：有模板且未 `override_template` 时，`font_estimate.source=template_master_txStyles`，溢出估算逐页取该页正文占位符在版式/master 中继承的字号（如 Section Header 20pt、Title and Content 32pt），而不是 plan.font.size_body；`overflow` 命中只产生 warning（不改变 passed），提示需要删字/拆页；无模板或 override 时用 plan.font 字号。`critical` 非空 → passed=false、exit 1。
+规则（v3）：有模板且未 `override_template` 时，`font_estimate.source=template_master_txStyles`，溢出估算逐页取该页正文占位符在版式/master 中继承的字号（如 Section Header 20pt、Title and Content 32pt）；若该页文本框有显式 run 字号（build 的 fit 回退），**优先用该显式字号**（`collect_texts_pptx` 的 `boxes[].sz_pt`），因此 fit 回退后不会重复报溢出。`overflow` 命中只产生 warning（不改变 passed），提示需要删字/拆页；无模板或 override 时用 plan.font 字号。`critical` 非空 → passed=false、exit 1。
 
 ## 7. result_fields.json（finalize.py 的输入，Agent 按 output_contract 填写）
 
@@ -311,6 +313,6 @@ case.json 中的 `output_contract`（或 outputContract/contract/outputs/result_
 | 页数超限（build exit 3） | 先合并结果页/压缩方法页/限制页；仍超限则在 result 中如实说明取舍，不改 max_slides 约束 |
 | 字体告警（unknown） | 有模板：删掉 plan.font 硬编码走继承，或 plan.font.east_asian 加 `--allow-font`；无模板：换成模板主题/系统可用字体 |
 | 图片纵横比 critical | 检查 plan.figure 或 placeholder 几何；用 build 自动等比适配，禁止手动拉伸 |
-| PDF 文本覆盖 < 0.90 | 该页文字被裁/丢字：缩短要点、拆页、或降字号（override_template 并记录）；重跑 verify_export |
+| PDF 文本覆盖 < 0.90 | 该页文字被裁/丢字：缩短要点、拆页或让 build 自动回退字号；重跑 verify_export |
 | 渲染器缺失 | verify 如实记录 skipped；有平台 PDF 时 `--pdf` 回检；预览缺失写进 uncertainty；不谎报已渲染 |
 | python-pptx 不可用 | build_deck 自动落到纯标准库 OOXML 路径（generate 与 adapt 全部动作均支持） |

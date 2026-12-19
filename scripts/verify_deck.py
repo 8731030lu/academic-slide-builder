@@ -148,6 +148,18 @@ def _slide_body_pt(slide):
     return None
 
 
+def _shape_pt(sh):
+    """文本框内首个显式 run 字号（pt）；无则 None（继承模板）。"""
+    try:
+        for p in sh.text_frame.paragraphs:
+            for r in p.runs:
+                if r.font.size is not None:
+                    return float(r.font.size.pt)
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
 def collect_texts_pptx(deck_path):
     from pptx import Presentation
     prs = Presentation(str(deck_path))
@@ -159,7 +171,7 @@ def collect_texts_pptx(deck_path):
                 t = sh.text_frame.text
                 if t.strip():
                     texts.append(t)
-                    boxes.append(dict(w=int(sh.width or 0), h=int(sh.height or 0)))
+                    boxes.append(dict(w=int(sh.width or 0), h=int(sh.height or 0), sz_pt=_shape_pt(sh)))
         notes = ""
         try:
             notes = s.notes_slide.notes_text_frame.text or ""
@@ -394,9 +406,10 @@ def main():
                 continue
             if re.match(r"^(Fig\.|Figure|图)\s*\d", t.strip()):
                 continue
-            res = est_overflow(b, t, slide_pt)
+            pt = (b or {}).get("sz_pt") or slide_pt  # build 的 fit 回退会写显式 run 字号，优先采用
+            res = est_overflow(b, t, pt)
             if res and res[0]:
-                overflow.append(dict(slide=i + 1, text=t[:80], est_lines=res[1], font_pt=slide_pt))
+                overflow.append(dict(slide=i + 1, text=t[:80], est_lines=res[1], font_pt=pt))
     if overflow:
         report["warnings"].append("possible text overflow: %d" % len(overflow))
         report["overflow"] = overflow[:10]

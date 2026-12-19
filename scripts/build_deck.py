@@ -1154,6 +1154,92 @@ def _set_run_ea(run, ea):
     el.set("typeface", ea)
 
 
+def _ph_lvl1_sz(ph_el):
+    """占位符 txBody/lstStyle/lvl1pPr/defRPr@sz → pt；无则 None。"""
+    try:
+        from pptx.oxml.ns import qn
+        lst = ph_el.find(qn("p:txBody") + "/" + qn("a:lstStyle"))
+        if lst is None:
+            return None
+        for child in list(lst):
+            if child.tag == qn("a:lvl1pPr"):
+                d = child.find(qn("a:defRPr"))
+                if d is not None and d.get("sz"):
+                    return float(int(d.get("sz"))) / 100.0
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _layout_pt_for_ph(slide, ph, master_pt):
+    """占位符继承字号：slide 自身 lstStyle → layout 同 (type,idx) → layout 同 type → master_pt。"""
+    try:
+        sz = _ph_lvl1_sz(ph._element)
+        if sz:
+            return sz
+        key = (int(ph.placeholder_format.type), ph.placeholder_format.idx)
+        lphs = list(slide.slide_layout.placeholders)
+        for lph in lphs:
+            if (int(lph.placeholder_format.type), lph.placeholder_format.idx) == key:
+                sz = _ph_lvl1_sz(lph._element)
+                if sz:
+                    return sz
+        for lph in lphs:
+            if int(lph.placeholder_format.type) == key[0]:
+                sz = _ph_lvl1_sz(lph._element)
+                if sz:
+                    return sz
+    except Exception:  # noqa: BLE001
+        pass
+    return master_pt
+
+
+def _bullets_for_fit(s):
+    out = []
+    for b in s.get("bullets") or []:
+        if isinstance(b, dict):
+            out.append((int(b.get("level", 0)), str(b.get("text", ""))))
+        elif isinstance(b, (list, tuple)) and len(b) >= 2:
+            out.append((int(b[0]), str(b[1])))
+        else:
+            out.append((0, str(b)))
+    return out
+
+
+def _estimate_body_height(bullets, width_emu, pt):
+    total = 0.0
+    for lvl, txt in bullets:
+        w = max(int(0.25 * EMU_PER_IN), width_emu - int(min(lvl, 4) * 0.30 * EMU_PER_IN))
+        total += est_lines(txt, w, pt) * pt * 1.25 * PT_TO_EMU
+    return total
+
+
+def fit_sizes_for_slide(s, body_pt, title_pt, body_box, title_box):
+    """模板字号继承时的适配：估算溢出则逐级下调（body ≥14pt、title ≥20pt）。
+    返回 (explicit_body_pt_or_None, explicit_title_pt_or_None, notes)；None = 不写 sz，继续继承模板。"""
+    eff_body = None
+    eff_title = None
+    notes = []
+    if body_pt and body_box and body_box.get("w") and body_box.get("h"):
+        bullets = _bullets_for_fit(s)
+        if bullets and _estimate_body_height(bullets, body_box["w"], body_pt) > body_box["h"]:
+            pt = body_pt
+            while pt > 14 and _estimate_body_height(bullets, body_box["w"], pt) > body_box["h"]:
+                pt -= 1
+            eff_body = pt
+            tail = "" if _estimate_body_height(bullets, body_box["w"], pt) <= body_box["h"] else " (still tight at min)"
+            notes.append("body %g->%gpt%s" % (body_pt, pt, tail))
+    if title_pt and title_box and title_box.get("w") and title_box.get("h") and s.get("title"):
+        if est_height(s["title"], title_box["w"], title_pt) > title_box["h"]:
+            pt = title_pt
+            while pt > 20 and est_height(s["title"], title_box["w"], pt) > title_box["h"]:
+                pt -= 1
+            eff_title = pt
+            tail = "" if est_height(s["title"], title_box["w"], pt) <= title_box["h"] else " (still tight at min)"
+            notes.append("title %g->%gpt%s" % (title_pt, pt, tail))
+    return eff_body, eff_title, notes
+
+
 def _fill_slide(prs, slide, s, latin, ea, font_pt, title_pt, log, apply_fonts=False):
     from pptx.util import Pt as _Pt
     title_set = False
@@ -1265,16 +1351,54 @@ def build_generate_pptx(plan, out_path, facts, log):
     inherit = has_template and not font.get("override_template", False)
     size_body = None if inherit else font_pt
     size_title = None if inherit else title_pt
+    master_sizes = read_master_font_sizes(template) if inherit else None
+    master_body = (master_sizes or {}).get("body_pt")
+    master_title = (master_sizes or {}).get("title_pt")
+    W_in = prs.slide_width / EMU_PER_IN
+    H_in = prs.slide_height / EMU_PER_IN
     if inherit:
-        log.append("template typography inherited (size_body/size_title not applied); set font.override_template=true to override")
+        log.append("template typography inherited (size_body/size_title not applied); per-slide fit fallback applies when estimated overflow; set font.override_template=true to override")
     layout_map = plan.get("template", {}).get("layout_map")
     apply_fonts = not has_template
-    for s in plan["slides"]:
+    for idx, s in enumerate(plan["slides"], 1):
         role = s.get("role", "content")
         lay = _pick_layout(prs, role, layout_map)
         slide = prs.slides.add_slide(lay)
+        eff_body, eff_title = size_body, size_title
+        if inherit:
+            body_ph = title_ph = None
+            for ph in slide.shapes.placeholders:
+                t = int(ph.placeholder_format.type)
+                if body_ph is None and t in (PH_BODY, PH_OBJECT):
+                    body_ph = ph
+                if title_ph is None and t in (PH_TITLE, PH_CENTER_TITLE):
+                    title_ph = ph
+            body_box = title_box = None
+            base_body = base_title = None
+            if body_ph is not None:
+                try:
+                    _, _, bw, bh = _ph_geometry(slide, body_ph)
+                    body_box = {"w": int(bw), "h": int(bh)}
+                except Exception:  # noqa: BLE001
+                    body_box = None
+                base_body = _layout_pt_for_ph(slide, body_ph, master_body) or font_pt
+                if s.get("figure") and role in ("content", "two_content"):
+                    try:
+                        body_box = LayoutBox(W_in, H_in).body_box("left")
+                    except Exception:  # noqa: BLE001
+                        pass
+            if title_ph is not None:
+                try:
+                    _, _, tw, th = _ph_geometry(slide, title_ph)
+                    title_box = {"w": int(tw), "h": int(th)}
+                except Exception:  # noqa: BLE001
+                    title_box = None
+                base_title = _layout_pt_for_ph(slide, title_ph, master_title) or title_pt
+            eff_body, eff_title, notes = fit_sizes_for_slide(s, base_body, base_title, body_box, title_box)
+            if notes:
+                log.append("slide %d (%s): template size fit → %s" % (idx, role, "; ".join(notes)))
         _fill_slide(prs, slide, s, font.get("latin", "Arial"), font.get("east_asian", None),
-                    size_body, size_title, log, apply_fonts=apply_fonts)
+                    eff_body, eff_title, log, apply_fonts=apply_fonts)
         log.append("slide added: role=%s layout=%s title=%s" % (role, lay.name, (s.get("title") or "")[:40]))
     prs.save(str(out_path))
     return out_path
@@ -1415,16 +1539,25 @@ def build_stdlib(plan, out_path, facts, log):
             ms = read_master_font_sizes(template)
             if ms:
                 if ms.get("body_pt"):
-                    font_pt = min(int(round(ms["body_pt"])), 28)
+                    font_pt = float(ms["body_pt"])
                 if ms.get("title_pt"):
-                    title_pt = min(int(round(ms["title_pt"])), 36)
-                log.append("fallback inherits template txStyles sizes (clamped): title=%s body=%s" % (title_pt, font_pt))
+                    title_pt = float(ms["title_pt"])
+                log.append("fallback inherits template txStyles sizes (per-slide fit applies): title=%s body=%s" % (title_pt, font_pt))
     else:
         latin = font.get("latin", "Arial")
     ea = font.get("east_asian") or None
-    for s in plan["slides"]:
+    w_in, h_in = deck.slide_size
+    lb_fit = LayoutBox(w_in, h_in)
+    for idx, s in enumerate(plan["slides"], 1):
         role = s.get("role", "content")
         pic = s.get("figure") or {}
+        t_pt = title_pt
+        if s.get("title") and t_pt:
+            tb = lb_fit.title_box()
+            while t_pt > 20 and est_height(s["title"], tb["w"], t_pt) > tb["h"]:
+                t_pt -= 1
+            if t_pt != title_pt:
+                log.append("fallback slide %d: title %g->%gpt (overflow est)" % (idx, title_pt, t_pt))
         deck.add_slide(
             role,
             s.get("title"),
@@ -1433,7 +1566,7 @@ def build_stdlib(plan, out_path, facts, log):
             pic.get("file") if Path(pic.get("file", "")).exists() else None,
             s.get("caption"),
             s.get("notes") or "",
-            font_pt, title_pt, latin, ea,
+            font_pt, t_pt, latin, ea,
         )
         log.append("fallback slide added: role=%s title=%s" % (role, (s.get("title") or "")[:40]))
     deck.save(out_path)

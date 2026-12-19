@@ -13,11 +13,13 @@ Given a paper PDF and optional template deck / starting deck, the skill:
 3. **Profiles the template** — `template_profile.py` reads layouts, placeholder types/indices/geometry, theme fonts & colours, footer/slide-number placeholders, master/layout/theme SHA-256 hashes, role→layout mapping and the starting deck.
 4. **Writes facts** — every number/caption that will appear on a slide is copied verbatim with a `P<page>:L<line>` citation.
 5. **Plans slides** — `plan_skeleton.py` proposes a page budget (from `max_slides` or `total_minutes`), detects sections, lists candidate numbers and figure captions with sources, and lays out a skeleton; the agent fills claim / bullets / notes / evidence.
-6. **Builds** — `build_deck.py` clones the template (never edits master/layout/theme; SHA-256 asserted before/after), selects layouts from the profile, inherits template typography (font size hierarchy + theme fonts) unless `override_template` is set, fits images with aspect ratio into placeholders (no `srcRect` crop, explicit pic frame), refuses to exceed `max_slides` (exit 3), and supports full **adapt** edits (`set_title`, `set_body`, `set_notes`, `set_caption`, `replace_picture`, `delete_slide`) in both python-pptx and a pure-stdlib OOXML fallback.
-7. **Checks content** — `verify_deck.py` mechanically verifies every numeric token is verbatim in the source/facts, caption verbatimness, structure, notes, and estimates text overflow using the **inherited per-layout template font sizes** (`--profile`).
-8. **Checks export** — `verify_export.py` verifies template integrity (part hashes, layout membership), explicit fonts (⊆ template/allowed set), image `srcRect` crop / aspect / bounds / placeholder-frame inheritance, and — given any rendered PDF via `--pdf` (platform office-renderer or local soffice) — page count, per-slide text coverage (case-insensitive alnum+CJK multiset), and out-of-page word boxes; rasterises previews and a contact sheet. Without a renderer it honestly reports `render=skipped`.
+6. **Builds** — `build_deck.py` clones the template (never edits master/layout/theme; SHA-256 asserted before/after), selects layouts from the profile, inherits template typography (theme fonts + size hierarchy) unless `override_template` is set, **and checks each slide's placeholder geometry against the inherited size: if the text would overflow, only that slide gets an explicit fitted size (body ≥14 pt, title ≥20 pt) recorded in the build log**; fits images with aspect ratio into placeholders (no `srcRect` crop, explicit pic frame), refuses to exceed `max_slides` (exit 3), and supports full **adapt** edits (`set_title`, `set_body`, `set_notes`, `set_caption`, `replace_picture`, `delete_slide`) in both python-pptx and a pure-stdlib OOXML fallback.
+7. **Checks content** — `verify_deck.py` mechanically verifies every numeric token is verbatim in the source/facts, caption verbatimness, structure, notes, and estimates text overflow using the **inherited per-layout template font sizes** (`--profile`) and any explicit fitted run sizes written by the build.
+8. **Checks export (optional, recommended when a real PDF exists)** — `verify_export.py` verifies template integrity (part hashes, layout membership), explicit fonts (⊆ template/allowed set), image `srcRect` crop / aspect / bounds / placeholder-frame inheritance, and — given any rendered PDF via `--pdf` (platform office-renderer or local soffice) — page count, per-slide text coverage (case-insensitive alnum+CJK multiset), and out-of-page word boxes; rasterises previews and a contact sheet. Without a renderer it reports `render=skipped` without downgrading the status, and the gap is listed in `result.json` uncertainty.
 9. **Diffs and rolls back** — `diff_decks.py` reports per-slide `unchanged/modified/added/removed` with word-level diffs and template-part consistency; `--rollback` restores a previous version and records it.
 10. **Finalises** — `evidence_map.py` + `stage_log.py` + `finalize.py`: robust `output_contract` parsing (dict / field list / object list / nested `fields|required|properties`), copies all artefacts to `/app/output`, registers `template_profile.json`, `export_check.json`, `diff_*.json`, `run_log.jsonl`, and writes `result.json` (case_id + all contract fields + status + checks + uncertainty + change records).
+
+The default path is six stages (contract → extract/profile → facts → plan → build → verify/evidence/finalize). `plan_skeleton.py`, `verify_export.py`, `diff_decks.py` are optional enhancements used when budget allows or a rendered PDF is available.
 
 ## Scripts
 
@@ -61,18 +63,24 @@ See `SKILL.md` for the full 7-stage workflow (with budgets) and `scripts/schemas
 ## Validation (local synthetic fixtures, not official cases)
 
 - Template profile on an 11-layout template: 11 layouts, 1 master, 13 part hashes, 1 starting slide, 7-role map.
-- Template build: 8 slides, `template_ok=True`, runs inherit sizes (no explicit `sz`), no `a:latin`, `a:ea` applied.
-- Content verify: `passed=True slides=8 numbers=26 unmatched=0 warnings=0`; template-aware overflow test catches 4 long bullets at 32 pt (`est_lines=19`) while the synthetic deck stays at `warnings=0`.
-- Real export check (WPS Office 12.0 COM → PDF): template generate 8p, stdlib adapt 7p, python-pptx adapt 7p, Chinese no-template 6p — all `cov_min=1.0`, `bbox_out=0`, page counts match, `images=2 bad=0 crop=0`.
+- Template build: 8 slides, `template_ok=True`; body runs inherit sizes (no explicit `sz`) while borderline long titles get a mild fitted size (44→42/38 pt); with 4 injected long bullets slide 3 falls back to `body 32→23pt; title 44→42pt`, `verify_deck` reports `passed=True warnings=0`, and a real WPS render keeps all text inside the box (`cov_min=1.0`, `bbox_out=0`).
+- Export semantics: `--no-render` on a warning-free deck → `status=ok render=skipped`; real PDF via `--pdf` → `render=ok`, page count match, `cov_min=1.0`, `bbox_out=0`; WPS real export of template/adapt/Chinese decks → all `cov_min=1.0`, `images=2 bad=0 crop=0`.
 - Negative tests: 13 slides > max 12 → exit 3; tampered master → template integrity critical; squished image → critical; `srcRect` crop → critical; image off-page → critical; 7-page PDF vs 8 slides → critical; unknown font → warning; contract field missing → `missing_fields` + `missing_hints`, exit 1.
 - Clean-room end-to-end (extract → profile → skeleton → build → verify → export → evidence → finalize): rc=0, `status=complete`, 8 previews, `checks={content, template_export}`, 8-line run log.
 
 ## Known limits
 
-- No bundled renderer: without soffice or an external PDF, `verify_export` reports `render=skipped` (status `partial`) and says so in `result.json` uncertainty.
+- No bundled renderer: without soffice or an external PDF, `verify_export` reports `render=skipped` (status stays `ok` if there are no warnings) and says so in `result.json` uncertainty.
 - Template-aware overflow estimates use inherited placeholder lvl-1 sizes; fine word wrapping is approximate.
 - Scanned PDFs depend on external OCR; vector figures without tabular data are embedded as page screenshots (never redrawn with fabricated data).
 - Adapt mode edits text/notes/caption/picture/deletion only; it does not add new slides.
+
+## Changes in v3 (relative to v2)
+
+- `build_deck.py`: template size inheritance now has a per-slide fit fallback — if the inherited size would overflow the slide's placeholder box, that slide gets an explicit fitted size (body ≥14 pt, title ≥20 pt) logged in the build log; the stdlib fallback no longer clamps to 28/36 pt and applies the same fit rule.
+- `verify_deck.py`: overflow estimation uses explicit run sizes written by the build when present (no duplicate overflow warnings after a fit fallback).
+- `verify_export.py`: `render=skipped` no longer downgrades status (`critical→failed`, `warnings→partial`, otherwise `ok`).
+- `SKILL.md` rewritten shorter: six-stage default path; `plan_skeleton.py`, `verify_export.py`, `diff_decks.py` are optional enhancements.
 
 ## Changes in v2 (relative to the first public version)
 
