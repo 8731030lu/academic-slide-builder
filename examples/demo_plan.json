@@ -1,0 +1,229 @@
+{
+ "mode": "generate",
+ "deck_meta": {
+  "title": "Deep Learning for Crystal Property Prediction",
+  "audience": "评审",
+  "language": "en",
+  "total_minutes": 20,
+  "max_slides": 12
+ },
+ "font": {
+  "latin": "Arial",
+  "size_body": 18,
+  "size_title": 28
+ },
+ "template": {
+  "path": "demo_template.pptx"
+ },
+ "allowed_extra_numbers": [
+  "20",
+  "12",
+  "2026"
+ ],
+ "slides": [
+  {
+   "role": "title",
+   "kind": "cover",
+   "title": "Deep Learning for Crystal Property Prediction",
+   "subtitle": "A. Researcher, B. Scholar · Demo 2026 · Review Talk (20 min)",
+   "notes": "Good morning. We propose a GNN that achieves 94.2% accuracy on crystal property prediction, outperforming prior work by 3.1 percentage points. In the next 20 minutes I will walk through the method, the main results, and the limits."
+  },
+  {
+   "role": "section",
+   "kind": "context",
+   "title": "Research Problem",
+   "claim": "Existing models cap at 91.1% accuracy.",
+   "bullets": [
+    {
+     "level": 0,
+     "text": "Crystal property prediction is central to materials design."
+    },
+    {
+     "level": 0,
+     "text": "Existing models achieve at most 91.1% accuracy."
+    },
+    {
+     "level": 0,
+     "text": "Baseline CNN reports 89.7% accuracy."
+    }
+   ],
+   "numbers": [
+    "91.1%",
+    "89.7%"
+   ],
+   "evidence": [
+    "P2:L2",
+    "P2:L4"
+   ],
+   "notes": "Why do we need better models? Materials design depends on accurate property prediction. The best published model reaches 91.1%, and a CNN baseline 89.7%. The gap motivates our approach."
+  },
+  {
+   "role": "content",
+   "kind": "method",
+   "title": "Method: 4-Layer GNN with Adam",
+   "claim": "A 4-layer message-passing GNN trains in 2.4 hours.",
+   "bullets": [
+    {
+     "level": 0,
+     "text": "4 message-passing layers, 512 hidden units"
+    },
+    {
+     "level": 0,
+     "text": "Batch size 128, Adam, learning rate 1e-3"
+    },
+    {
+     "level": 0,
+     "text": "Converges in 2.4 hours on a single GPU"
+    }
+   ],
+   "numbers": [
+    "512",
+    "128",
+    "1e-3",
+    "2.4 hours"
+   ],
+   "evidence": [
+    "P2:L2",
+    "P3:L2",
+    "P3:L3"
+   ],
+   "notes": "The model is a 4-layer message-passing GNN with 512 hidden units. We train with batch size 128 and Adam at learning rate 1e-3. Training converges in 2.4 hours on one GPU."
+  },
+  {
+   "role": "content",
+   "kind": "result",
+   "title": "Main Result: 94.2% Test Accuracy",
+   "claim": "Our model achieves 94.2% accuracy, beating prior work by 3.1 percentage points.",
+   "bullets": [
+    {
+     "level": 0,
+     "text": "94.2% accuracy on the test set"
+    },
+    {
+     "level": 0,
+     "text": "+3.1 percentage points over the baseline"
+    },
+    {
+     "level": 0,
+     "text": "MAE 0.087 eV/atom on unseen compositions"
+    }
+   ],
+   "figure_refs": [
+    "fig3"
+   ],
+   "numbers": [
+    "94.2%",
+    "3.1 percentage points",
+    "0.087 eV/atom"
+   ],
+   "evidence": [
+    "P4:L2",
+    "P1:L4"
+   ],
+   "notes": "On the test set our model achieves 94.2% accuracy, 3.1 percentage points above the strongest prior model, with a mean absolute error of 0.087 eV/atom on unseen compositions. Details are on the next slide."
+  },
+  {
+   "role": "picture",
+   "kind": "result",
+   "title": "Fig. 3: Learning Curves (5 Seeds)",
+   "claim": "Accuracy gains are stable across 5 random seeds.",
+   "figure_refs": [
+    "fig3"
+   ],
+   "caption": "Figure 3. Test accuracy versus training epochs for 5 random seeds. The shaded band marks one standard deviation across seeds; the dashed line marks 91.1% (prior best).",
+   "numbers": [
+    "91.1%"
+   ],
+   "evidence": [
+    "P6:L1"
+   ],
+   "notes": "This figure reports test accuracy over epochs for 5 seeds. The shaded band is one standard deviation; the dashed line marks the prior best of 91.1%. Our model stays above it for all seeds."
+  },
+  {
+   "role": "content",
+   "kind": "result",
+   "title": "Comparison with Prior Work",
+   "claim": "94.2% exceeds 91.1% (best prior) and 89.7% (CNN baseline).",
+   "bullets": [
+    {
+     "level": 0,
+     "text": "Ours: 94.2% accuracy"
+    },
+    {
+     "level": 0,
+     "text": "Prior best: 91.1% accuracy"
+    },
+    {
+     "level": 0,
+     "text": "CNN baseline: 89.7% accuracy"
+    }
+   ],
+   "numbers": [
+    "94.2%",
+    "91.1%",
+    "89.7%"
+   ],
+   "evidence": [
+    "P4:L2",
+    "P2:L2",
+    "P2:L4"
+   ],
+   "notes": "Side by side: 94.2% for our model, 91.1% for the prior best, 89.7% for the CNN baseline. The improvement is 3.1 percentage points."
+  },
+  {
+   "role": "content",
+   "kind": "limit",
+   "title": "Limitations",
+   "claim": "OOD calibration degrades to 87.4% accuracy.",
+   "bullets": [
+    {
+     "level": 0,
+     "text": "Benchmark lacks high-entropy alloys"
+    },
+    {
+     "level": 0,
+     "text": "Out-of-distribution calibration degrades to 87.4% accuracy"
+    }
+   ],
+   "numbers": [
+    "87.4%"
+   ],
+   "evidence": [
+    "P5:L2",
+    "P5:L3"
+   ],
+   "notes": "Two limitations. First, the benchmark does not cover high-entropy alloys. Second, calibration on out-of-distribution compositions drops to 87.4% accuracy."
+  },
+  {
+   "role": "blank",
+   "kind": "takeaway",
+   "title": "Conclusions",
+   "claim": "A 4-layer GNN reaches 94.2% accuracy with MAE 0.087 eV/atom.",
+   "bullets": [
+    {
+     "level": 0,
+     "text": "94.2% accuracy, +3.1 percentage points over prior work"
+    },
+    {
+     "level": 0,
+     "text": "MAE 0.087 eV/atom; training in 2.4 hours"
+    },
+    {
+     "level": 0,
+     "text": "Next: uncertainty quantification for OOD compositions"
+    }
+   ],
+   "numbers": [
+    "94.2%",
+    "3.1 percentage points",
+    "0.087 eV/atom",
+    "2.4 hours"
+   ],
+   "evidence": [
+    "P1:L4",
+    "P5:L3"
+   ],
+   "notes": "To conclude: 94.2% accuracy, 3.1 points over prior work, MAE 0.087 eV/atom, and 2.4 hours of training. Our next step is uncertainty quantification for out-of-distribution compositions. Thank you."
+  }
+ ]
+}

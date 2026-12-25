@@ -196,7 +196,7 @@ def main():
     slides = [{
         "role": "title", "kind": "cover",
         "title": title_guess or "<paper title>", "subtitle": "<authors · venue · audience/time>",
-        "notes": "<30-60s opening: question + headline result (verbatim number)>",
+        "notes": "<30-90s opening: question + headline result (verbatim number)>",
         "_hints": {"source_pages": [1]},
     }]
     body_sections = [s for s in sections if s["kind"] != "skip"]
@@ -260,7 +260,7 @@ def main():
                 "按 _meta.sections 修正每页 title/claim；数字只能从 _meta.candidate_numbers 逐字复制进 numbers[]",
                 "figure_refs 只能用 _meta.candidate_figures 的 id；caption 逐字",
                 "删除本文件中的下划线开头的键不影响 build；最终 plan 去掉 _skeleton/_hints/_meta 亦可",
-                "页数不得超过 page_budget；每页必须写 notes（30-60 秒讲稿）与 evidence（P页:L行）",
+                "页数不得超过 page_budget；每页必须写 notes（30-90 秒讲稿）与 evidence（P页:L行）",
             ],
         },
     }

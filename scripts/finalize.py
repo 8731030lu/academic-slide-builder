@@ -206,7 +206,9 @@ def main():
         n = 0
         for f in sorted(pdir.iterdir()):
             if f.is_file() and f.suffix.lower() in (".png", ".pdf"):
-                shutil.copy2(f, pdest / f.name)
+                dst_f = pdest / f.name
+                if f.resolve() != dst_f.resolve():
+                    shutil.copy2(f, dst_f)
                 previews.append("previews/" + f.name)
                 n += 1
                 if n >= 60:
@@ -219,7 +221,9 @@ def main():
                       ("plan.json", args.plan), ("template_profile.json", args.profile),
                       ("export_check.json", args.export_check), ("run_log.jsonl", args.run_log)):
         if src and Path(src).exists():
-            shutil.copy2(src, out_dir / name)
+            dst_p = out_dir / name
+            if Path(src).resolve() != dst_p.resolve():
+                shutil.copy2(src, dst_p)
             copied[name] = True
     diff_files = []
     for d in args.diff or []:

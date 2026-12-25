@@ -134,7 +134,7 @@ def fit_rect(box, img_w, img_h):
 
 # ---------------------------------------------------------------- 后备 OOXML 片段
 def _mk_sp(shape_id, name, box, paragraphs, font_pt, bold=False, color="1A1A1A",
-           latin="Arial", ea=None, sz_override=None, wrap=True, align="l", sp_alpha=None):
+           latin="Arial", ea=None, sz_override=None, wrap=True, align="l", sp_alpha=None, bullet=True):
     """构造一个文本框 sp 元素。paragraphs: [[level, text], ...]"""
     sp = ET.Element(P + "sp")
     nv = ET.SubElement(sp, P + "nvSpPr")
@@ -162,16 +162,17 @@ def _mk_sp(shape_id, name, box, paragraphs, font_pt, bold=False, color="1A1A1A",
     for level, text in paragraphs:
         ap = ET.SubElement(tx, "a:p")
         apPr = ET.SubElement(ap, "a:pPr")
-        if level == 0:
-            apPr.set("marL", "228600")
-            apPr.set("indent", "-228600")
-            ET.SubElement(apPr, "a:buFont").set("typeface", "Arial")
-            ET.SubElement(apPr, "a:buChar").set("char", "•")
-        else:
-            apPr.set("marL", "457200")
-            apPr.set("indent", "-228600")
-            ET.SubElement(apPr, "a:buFont").set("typeface", "Arial")
-            ET.SubElement(apPr, "a:buChar").set("char", "–")
+        if bullet:
+            if level == 0:
+                apPr.set("marL", "228600")
+                apPr.set("indent", "-228600")
+                ET.SubElement(apPr, "a:buFont").set("typeface", "Arial")
+                ET.SubElement(apPr, "a:buChar").set("char", "•")
+            else:
+                apPr.set("marL", "457200")
+                apPr.set("indent", "-228600")
+                ET.SubElement(apPr, "a:buFont").set("typeface", "Arial")
+                ET.SubElement(apPr, "a:buChar").set("char", "–")
         apPr.set("algn", align)
         ar = ET.SubElement(ap, "a:r")
         rPr = ET.SubElement(ar, "a:rPr")
@@ -229,11 +230,13 @@ def _slide_xml(w_in, h_in, title, subtitle, bullets, bullets_box, bullets_pt, pi
     ET.SubElement(spTree, P + "grpSpPr")
     sid = 2
     if title:
-        spTree.append(_mk_sp(sid, "Title", lb.title_box(), [[0, title]], title_pt, bold=True, latin=latin, ea=ea))
+        spTree.append(_mk_sp(sid, "Title", lb.title_box(), [[0, title]], title_pt, bold=True, latin=latin, ea=ea,
+                             bullet=False))
         sid += 1
     if subtitle:
         sub_box = dict(x=lb.m, y=lb.title_top + lb.title_h, w=lb.W - 2 * lb.m, h=lb.body_top - lb.title_top - lb.title_h)
-        spTree.append(_mk_sp(sid, "Subtitle", sub_box, [[0, subtitle]], font_pt, latin=latin, ea=ea, color="444444"))
+        spTree.append(_mk_sp(sid, "Subtitle", sub_box, [[0, subtitle]], font_pt, latin=latin, ea=ea, color="444444",
+                             bullet=False))
         sid += 1
     if bullets:
         spTree.append(_mk_sp(sid, "Body", bullets_box, bullets, bullets_pt, latin=latin, ea=ea))
@@ -243,13 +246,15 @@ def _slide_xml(w_in, h_in, title, subtitle, bullets, bullets_box, bullets_pt, pi
         spTree.append(_mk_pic(sid, pic_meta["name"], box, img_r_id))
         sid += 1
         if caption:
-            cap_font = max(10, int(font_pt * 0.62))
-            cap_h = max(int(0.35 * EMU_PER_IN),
-                        est_lines(caption, box["w"], cap_font) * cap_font * 1.25 * PT_TO_EMU)
-            cap_box = dict(x=int(box["x"]), y=int(box["y"] + box["h"] + int(0.06 * EMU_PER_IN)),
-                           w=int(box["w"]), h=int(cap_h))
+            cap_font = max(10, min(int(round((font_pt or 18) * 0.62)), 14))
+            cap_box = pic_meta.get("caption_box")
+            if cap_box is None:
+                cap_h = max(int(0.35 * EMU_PER_IN),
+                            est_lines(caption, box["w"], cap_font) * cap_font * 1.25 * PT_TO_EMU)
+                cap_box = dict(x=int(box["x"]), y=int(box["y"] + box["h"] + int(0.06 * EMU_PER_IN)),
+                               w=int(box["w"]), h=int(cap_h))
             spTree.append(_mk_sp(sid, "Caption", cap_box, [[0, caption]], cap_font,
-                                 latin=latin, ea=ea, color="555555"))
+                                 latin=latin, ea=ea, color="555555", bullet=False))
             sid += 1
     sld = ET.Element(P + "sld")
     cSld = ET.SubElement(sld, P + "cSld")
@@ -584,7 +589,7 @@ class FallbackDeck:
         self.files["[Content_Types].xml"] = ET.tostring(root, encoding="unicode")
 
     def add_slide(self, role, title, subtitle, bullets, pic_file, caption,
-                  notes, font_pt, title_pt, latin, ea, slide_kind=""):
+                  notes, font_pt, title_pt, latin, ea, slide_kind="", table=None):
         n = max(self.slide_index, default=0) + 1
         self.slide_index.append(n)
         w_in, h_in = self.slide_size
@@ -610,14 +615,18 @@ class FallbackDeck:
                     box = lb.body_box("right")
                     bullets_box = lb.body_box("left")
                 if caption:
-                    cap_font = max(10, int(font_pt * 0.62))
+                    cap_font = max(10, min(int(round((font_pt or 18) * 0.62)), 14))
                     cap_h = max(int(0.35 * EMU_PER_IN),
                                 est_lines(caption, box["w"], cap_font) * cap_font * 1.25 * PT_TO_EMU)
+                    col_box = dict(box)
                     box = dict(box)
                     box["h"] = int(max(int(0.3 * EMU_PER_IN), box["h"] - cap_h))
                 iw, ih = png_size(pic_file) or (1, 1)
                 x, y, w, h = fit_rect(box, iw, ih)
                 pic_meta = {"name": "Fig", "box": dict(x=x, y=y, w=w, h=h)}
+                if caption:
+                    pic_meta["caption_box"] = dict(x=int(col_box["x"]), y=int(y + h + int(0.06 * EMU_PER_IN)),
+                                                   w=int(col_box["w"]), h=int(cap_h))
                 if role == "picture":
                     bullets = None
                 elif bullets:
@@ -632,6 +641,19 @@ class FallbackDeck:
             bullets_pt = self._fit_bullets(bullets, bullets_box, font_pt) if bullets else font_pt
         sld = _slide_xml(w_in, h_in, title, subtitle, bullets, bullets_box, bullets_pt, pic_meta, caption,
                          font_pt, title_pt, latin, ea, "rId2", "1A1A1A")
+        if table:
+            spTree = sld.find(P + "cSld/" + P + "spTree")
+            tbox = lb.body_box("full")
+            gf = _table_graphic_frame(20, tbox, table, font_pt, latin, ea)
+            if gf is not None:
+                spTree.append(gf)
+                tcap = table.get("caption")
+                if tcap:
+                    cap_font = max(10, min(int(round((font_pt or 18) * 0.62)), 14))
+                    cap_box = dict(x=int(tbox["x"]), y=int(tbox["y"] + tbox["h"] - int(0.1 * EMU_PER_IN)),
+                                   w=int(tbox["w"]), h=int(0.4 * EMU_PER_IN))
+                    spTree.append(_mk_sp(21, "Table Caption", cap_box, [[0, tcap]], cap_font,
+                                         latin=latin, ea=ea, color="555555", bullet=False))
         slide_xml = _write_xml(sld)
         # rels
         pairs = [("rId1", REL_LAYOUT, "../slideLayouts/slideLayout1.xml" if not self.template else None)]
@@ -889,6 +911,106 @@ class FallbackDeck:
             self._write_rels(part, rels_root)
         return True
 
+    @staticmethod
+    def _ph_raw(sp):
+        ph = sp.find(P + "nvSpPr/" + P + "nvPr/" + P + "ph")
+        if ph is None:
+            return None
+        return ph.get("type", "obj")
+
+    @staticmethod
+    def _style_run(r, act):
+        rpr = r.find(A + "rPr")
+        if rpr is None:
+            rpr = ET.Element(A + "rPr")
+            r.insert(0, rpr)
+        if act.get("bold") is not None:
+            rpr.set("b", "1" if act.get("bold") else "0")
+        if act.get("italic") is not None:
+            rpr.set("i", "1" if act.get("italic") else "0")
+        if act.get("font_pt"):
+            rpr.set("sz", str(int(round(float(act["font_pt"]) * 100))))
+        if act.get("color"):
+            for sf in rpr.findall(A + "solidFill"):
+                rpr.remove(sf)
+            sf = ET.Element(A + "solidFill")
+            clr = ET.SubElement(sf, A + "srgbClr")
+            clr.set("val", str(act["color"]).lstrip("#").upper())
+            pos = len(rpr)
+            for i, child in enumerate(list(rpr)):
+                if child.tag in (A + "latin", A + "ea", A + "cs", A + "sym",
+                                 A + "hlinkClick", A + "hlinkMouseOver"):
+                    pos = i
+                    break
+            rpr.insert(pos, sf)
+
+    def adapt_set_style(self, idx0, act):
+        rid, part, root = self._slide_root(idx0)
+        target = (act.get("target") or "body").lower()
+        if target == "title":
+            sps = [sp for sp in root.iter(P + "sp") if self._ph_raw(sp) in ("title", "ctrTitle")]
+        elif target == "body":
+            sps = [sp for sp in root.iter(P + "sp") if self._ph_raw(sp) in ("body", "obj")]
+        elif target == "caption":
+            sps = [sp for sp in root.iter(P + "sp") if self._ph_raw(sp) in ("subTitle", "body", "obj")]
+        else:
+            sps = list(root.iter(P + "sp"))
+        n = 0
+        for sp in sps:
+            for r in sp.iter(A + "r"):
+                self._style_run(r, act)
+                n += 1
+        if n:
+            self._store_slide(part, root)
+        return n
+
+    def adapt_move_slide(self, idx0, to_idx0):
+        if idx0 < 0 or idx0 >= len(self.slide_order) or to_idx0 < 0 or to_idx0 >= len(self.slide_order):
+            return False
+        item = self.slide_order.pop(idx0)
+        self.slide_order.insert(to_idx0, item)
+        rid = item[0]
+        pres = ET.fromstring(self.files["ppt/presentation.xml"])
+        lst = pres.find(P + "sldIdLst")
+        el = None
+        for e in list(lst):
+            if e.get(R + "id") == rid:
+                el = e
+                break
+        if el is None:
+            return False
+        lst.remove(el)
+        lst.insert(to_idx0, el)
+        self.files["ppt/presentation.xml"] = ET.tostring(pres, encoding="unicode")
+        return True
+
+    def adapt_add_slide(self, act, font_pt, title_pt, latin, ea):
+        role = act.get("role", "content")
+        bullets = _normalize_bullets(act.get("bullets") or act.get("paragraphs") or [])
+        n = self.add_slide(role, act.get("title"), act.get("subtitle"), bullets, None, None,
+                           act.get("notes") or "", font_pt, title_pt, latin, ea)
+        rid = "rId%d" % (100 + n)
+        # 避免 sldId/@id 与起始稿已有 id 冲突：新页 id 取现有最大值 + 1
+        pres = ET.fromstring(self.files["ppt/presentation.xml"])
+        lst = pres.find(P + "sldIdLst")
+        ids, target = [], None
+        for e in list(lst):
+            if e.get(R + "id") == rid:
+                target = e
+            else:
+                try:
+                    ids.append(int(e.get("id")))
+                except Exception:  # noqa: BLE001
+                    pass
+        sid_new = str(255 + n)
+        if target is not None and ids:
+            sid_new = str(max(ids) + 1)
+            if target.get("id") != sid_new:
+                target.set("id", sid_new)
+                self.files["ppt/presentation.xml"] = ET.tostring(pres, encoding="unicode")
+        self.slide_order.append((rid, "ppt/slides/slide%d.xml" % n, sid_new))
+        return n
+
     def adapt_delete_slide(self, idx0):
         if idx0 < 0 or idx0 >= len(self.slide_order):
             return False
@@ -1011,6 +1133,154 @@ def _fill_body_ph(slide, bullets, font_pt):
                     r.font.size = Pt(font_pt)
             return ph
     return None
+
+
+def _table_data(spec):
+    headers = [str(x) for x in (spec.get("headers") or [])]
+    rows = [[str(x) for x in r] for r in (spec.get("rows") or [])]
+    ncols = max([len(headers)] + [len(r) for r in rows] + [0])
+    if ncols == 0:
+        return [], []
+    headers = headers + [""] * (ncols - len(headers))
+    rows = [r + [""] * (ncols - len(r)) for r in rows]
+    return headers, rows
+
+
+def _resolve_slide_table(s, facts):
+    """plan.slides[].table：可直接给 headers/rows（逐字），或给 ref/source_table 指向 facts.tables[].cells。"""
+    t = s.get("table")
+    if not isinstance(t, dict):
+        return None
+    if any(t.get(k) for k in ("headers", "rows")):
+        return t
+    ref = t.get("ref") or t.get("source_table") or t.get("id")
+    if ref and facts:
+        for tab in facts.get("tables") or []:
+            if tab.get("id") == ref:
+                cells = tab.get("cells") or []
+                if cells:
+                    out = dict(t)
+                    out["headers"] = cells[0]
+                    out["rows"] = cells[1:]
+                    out.setdefault("caption", tab.get("paper_label"))
+                    return out
+    return None
+
+
+def _add_table_pptx(prs, slide, spec, font_pt, latin, ea, log):
+    from pptx.util import Emu, Pt as _Pt
+    headers, rows = _table_data(spec)
+    if not any(headers) and not rows:
+        return None
+    data = ([headers] if any(headers) else []) + rows
+    nrows, ncols = len(data), len(headers)
+    W, H = prs.slide_width, prs.slide_height
+    box = LayoutBox(W / EMU_PER_IN, H / EMU_PER_IN).body_box("full")
+    shape = slide.shapes.add_table(nrows, ncols, Emu(box["x"]), Emu(box["y"]), Emu(box["w"]), Emu(box["h"]))
+    tbl = shape.table
+    colw = int(box["w"] / ncols)
+    for c in range(ncols):
+        tbl.columns[c].width = Emu(colw)
+    rowh = int(box["h"] / nrows)
+    for r in range(nrows):
+        tbl.rows[r].height = Emu(rowh)
+    pt = float(spec.get("font_pt") or font_pt or 14)
+    pt = max(9.0, min(pt, 20.0))
+    for r in range(nrows):
+        for c in range(ncols):
+            cell = tbl.cell(r, c)
+            tf = cell.text_frame
+            tf.clear()
+            p = tf.paragraphs[0]
+            run = p.add_run()
+            run.text = data[r][c]
+            run.font.size = _Pt(pt)
+            if any(headers) and r == 0:
+                run.font.bold = True
+            if latin:
+                try:
+                    run.font.name = latin
+                except Exception:  # noqa: BLE001
+                    pass
+            if ea:
+                try:
+                    _set_run_ea(run, ea)
+                except Exception:  # noqa: BLE001
+                    pass
+    caption = spec.get("caption")
+    if caption:
+        try:
+            _add_caption_textbox(slide, caption, Emu(box["x"]),
+                                 Emu(box["y"] + box["h"] - int(0.05 * EMU_PER_IN)),
+                                 Emu(box["w"]), Emu(int(0.3 * EMU_PER_IN)), pt)
+        except Exception as e:  # noqa: BLE001
+            log.append("WARN table caption failed: %s" % e)
+    log.append("table added: %dx%d font=%gpt%s" % (nrows, ncols, pt, " with caption" if caption else ""))
+    return shape
+
+
+def _table_graphic_frame(shape_id, box, spec, font_pt, latin, ea):
+    """纯标准库 OOXML 表格（a:tbl），单元格文字逐字来自 spec。"""
+    headers, rows = _table_data(spec)
+    data = ([headers] if any(headers) else []) + rows
+    if not data:
+        return None
+    nrows, ncols = len(data), len(headers)
+    gf = ET.Element(P + "graphicFrame")
+    nv = ET.SubElement(gf, P + "nvGraphicFramePr")
+    c = ET.SubElement(nv, P + "cNvPr")
+    c.set("id", str(shape_id))
+    c.set("name", "Table %d" % shape_id)
+    cnv = ET.SubElement(nv, P + "cNvGraphicFramePr")
+    lk = ET.SubElement(cnv, A + "graphicFrameLocks")
+    lk.set("noGrp", "1")
+    ET.SubElement(nv, P + "nvPr")
+    xfrm = ET.SubElement(gf, P + "xfrm")
+    off = ET.SubElement(xfrm, A + "off")
+    off.set("x", str(int(box["x"])))
+    off.set("y", str(int(box["y"])))
+    ext = ET.SubElement(xfrm, A + "ext")
+    ext.set("cx", str(int(box["w"])))
+    ext.set("cy", str(int(box["h"])))
+    g = ET.SubElement(gf, A + "graphic")
+    gd = ET.SubElement(g, A + "graphicData")
+    gd.set("uri", "http://schemas.openxmlformats.org/drawingml/2006/table")
+    tbl = ET.SubElement(gd, A + "tbl")
+    tpr = ET.SubElement(tbl, A + "tblPr")
+    tpr.set("firstRow", "1")
+    tpr.set("bandRow", "1")
+    grid = ET.SubElement(tbl, A + "tblGrid")
+    colw = int(box["w"] / ncols)
+    for _ in range(ncols):
+        gc = ET.SubElement(grid, A + "gridCol")
+        gc.set("w", str(colw))
+    rowh = int(box["h"] / nrows)
+    pt = float(spec.get("font_pt") or font_pt or 14)
+    sz = str(int(max(9, min(pt, 20)) * 100))
+    for ri, row in enumerate(data):
+        tr = ET.SubElement(tbl, A + "tr")
+        tr.set("h", str(rowh))
+        for ci in range(ncols):
+            tc = ET.SubElement(tr, A + "tc")
+            tx = ET.SubElement(tc, A + "txBody")
+            ET.SubElement(tx, A + "bodyPr")
+            ET.SubElement(tx, A + "lstStyle")
+            p = ET.SubElement(tx, A + "p")
+            r = ET.SubElement(p, A + "r")
+            rpr = ET.SubElement(r, A + "rPr")
+            rpr.set("lang", "en-US")
+            rpr.set("sz", sz)
+            if any(headers) and ri == 0:
+                rpr.set("b", "1")
+            if latin:
+                l = ET.SubElement(rpr, A + "latin")
+                l.set("typeface", latin)
+            if ea:
+                e = ET.SubElement(rpr, A + "ea")
+                e.set("typeface", ea)
+            ET.SubElement(r, A + "t").text = row[ci]
+            ET.SubElement(tc, A + "tcPr")
+    return gf
 
 
 def _set_picture(prs, slide, pic_file, right=True, caption=None, font_pt=None):
@@ -1258,6 +1528,11 @@ def _fill_slide(prs, slide, s, latin, ea, font_pt, title_pt, log, apply_fonts=Fa
         ph = _fill_body_ph(slide, bullets, font_pt)
     else:
         ph = None
+    if s.get("table"):
+        try:
+            _add_table_pptx(prs, slide, s["table"], font_pt, (latin if apply_fonts else ""), ea, log)
+        except Exception as e:  # noqa: BLE001
+            log.append("WARN table build failed: %s" % e)
     pic = s.get("figure")
     pic_file = None
     if pic:
@@ -1359,11 +1634,20 @@ def build_generate_pptx(plan, out_path, facts, log):
     if inherit:
         log.append("template typography inherited (size_body/size_title not applied); per-slide fit fallback applies when estimated overflow; set font.override_template=true to override")
     layout_map = plan.get("template", {}).get("layout_map")
-    apply_fonts = not has_template
+    latin_override = font.get("latin_override") or ""
+    apply_fonts = (not has_template) or bool(latin_override)
+    latin_run = latin_override or font.get("latin", "Arial")
     for idx, s in enumerate(plan["slides"], 1):
         role = s.get("role", "content")
         lay = _pick_layout(prs, role, layout_map)
         slide = prs.slides.add_slide(lay)
+        s_fill = s
+        if s.get("table"):
+            t = _resolve_slide_table(s, facts)
+            s_fill = dict(s)
+            s_fill["table"] = t
+            if t is None:
+                log.append("WARN slide %d: table ref unresolved" % idx)
         eff_body, eff_title = size_body, size_title
         if inherit:
             body_ph = title_ph = None
@@ -1397,11 +1681,51 @@ def build_generate_pptx(plan, out_path, facts, log):
             eff_body, eff_title, notes = fit_sizes_for_slide(s, base_body, base_title, body_box, title_box)
             if notes:
                 log.append("slide %d (%s): template size fit → %s" % (idx, role, "; ".join(notes)))
-        _fill_slide(prs, slide, s, font.get("latin", "Arial"), font.get("east_asian", None),
+        _fill_slide(prs, slide, s_fill, latin_run, font.get("east_asian", None),
                     eff_body, eff_title, log, apply_fonts=apply_fonts)
         log.append("slide added: role=%s layout=%s title=%s" % (role, lay.name, (s.get("title") or "")[:40]))
     prs.save(str(out_path))
     return out_path
+
+
+def _style_slide_pptx(slide, act, log):
+    """adapt set_style：对指定占位符（title/body/caption/all）的 runs 设置 bold/italic/size/color。"""
+    target = (act.get("target") or "body").lower()
+    try:
+        from pptx.dml.color import RGBColor
+    except Exception:  # noqa: BLE001
+        RGBColor = None
+    n = 0
+    for ph in slide.shapes.placeholders:
+        try:
+            t = int(ph.placeholder_format.type)
+        except Exception:  # noqa: BLE001
+            continue
+        if target == "title":
+            match = t in (PH_TITLE, PH_CENTER_TITLE)
+        elif target == "body":
+            match = t in (PH_BODY, PH_OBJECT)
+        elif target == "caption":
+            match = t in (PH_SUBTITLE, PH_BODY, PH_OBJECT)
+        else:
+            match = True
+        if not match or not ph.has_text_frame:
+            continue
+        for p in ph.text_frame.paragraphs:
+            for r in p.runs:
+                if act.get("bold") is not None:
+                    r.font.bold = bool(act.get("bold"))
+                if act.get("italic") is not None:
+                    r.font.italic = bool(act.get("italic"))
+                if act.get("font_pt"):
+                    r.font.size = Pt(float(act["font_pt"]))
+                if act.get("color") and RGBColor is not None:
+                    try:
+                        r.font.color.rgb = RGBColor.from_string(str(act["color"]).lstrip("#").upper())
+                    except Exception:  # noqa: BLE001
+                        pass
+        n += 1
+    return n
 
 
 def build_adapt_pptx(plan, out_path, facts, log):
@@ -1410,22 +1734,51 @@ def build_adapt_pptx(plan, out_path, facts, log):
     if not template or not Path(template).exists():
         raise RuntimeError("adapt mode requires template/starting deck path")
     prs = Presentation(template)
-    font_pt = plan.get("font", {}).get("size_body", 18)
+    font = plan.get("font", {})
+    font_pt = font.get("size_body", 18)
+    title_pt = font.get("size_title", 28)
     for edit in plan.get("edits", []):
-        idx = edit.get("slide") - 1
-        if idx < 0 or idx >= len(prs.slides):
-            log.append("WARN edit slide index out of range: %s" % edit.get("slide"))
-            continue
-        slide = prs.slides[idx]
+        slide_no = edit.get("slide")
+        idx = (int(slide_no) - 1) if isinstance(slide_no, (int, float)) else -1
         for act in edit.get("actions", []):
             t = act.get("type")
+            if t == "add_slide":
+                role = act.get("role", "content")
+                lay = _pick_layout(prs, role, plan.get("template", {}).get("layout_map"))
+                new_slide = prs.slides.add_slide(lay)
+                payload = {"title": act.get("title"), "subtitle": act.get("subtitle"),
+                           "bullets": act.get("bullets") or act.get("paragraphs") or [],
+                           "notes": act.get("notes") or "", "kind": act.get("kind", role)}
+                _fill_slide(prs, new_slide, payload, act.get("latin") or font.get("latin", "Arial"),
+                            font.get("east_asian"), None, act.get("title_pt") or title_pt, log, apply_fonts=False)
+                log.append("adapt add_slide: role=%s title=%s" % (role, (act.get("title") or "")[:40]))
+                continue
+            if t == "move_slide":
+                src_i = int(act.get("slide") or slide_no or 0) - 1
+                to_i = int(act.get("to") or 0) - 1
+                lst = prs.slides._sldIdLst  # noqa: SLF001
+                if 0 <= src_i < len(lst) and 0 <= to_i < len(lst):
+                    el = lst[src_i]
+                    lst.remove(el)
+                    lst.insert(to_i, el)
+                    log.append("adapt move_slide: %d -> %d" % (src_i + 1, to_i + 1))
+                else:
+                    log.append("WARN move_slide out of range: %s -> %s" % (src_i + 1, to_i + 1))
+                continue
+            if idx < 0 or idx >= len(prs.slides):
+                log.append("WARN edit slide index out of range: %s" % slide_no)
+                continue
+            slide = prs.slides[idx]
             if t == "set_title":
                 _set_title_ph(slide, act.get("text", ""), None)
+                log.append("adapt slide %d: set_title" % (idx + 1))
             elif t == "set_body":
                 _fill_body_ph(slide, _normalize_bullets(act.get("paragraphs", [])),
                               act.get("font_pt") or font_pt)
+                log.append("adapt slide %d: set_body" % (idx + 1))
             elif t == "set_notes":
                 _set_notes(slide, act.get("text", ""))
+                log.append("adapt slide %d: set_notes" % (idx + 1))
             elif t == "set_caption":
                 ph = None
                 for p in slide.shapes.placeholders:
@@ -1444,28 +1797,61 @@ def build_adapt_pptx(plan, out_path, facts, log):
                             break
                 if ph is not None:
                     ph.text = act.get("text", "")
+                log.append("adapt slide %d: set_caption" % (idx + 1))
             elif t == "replace_picture":
                 _replace_existing_picture(slide, act.get("file"), log)
+                log.append("adapt slide %d: replace_picture" % (idx + 1))
+            elif t == "set_style":
+                try:
+                    n = _style_slide_pptx(slide, act, log)
+                    log.append("adapt slide %d: set_style (%d shape(s))" % (idx + 1, n))
+                except Exception as e:  # noqa: BLE001
+                    log.append("WARN adapt slide %d set_style failed: %s" % (idx + 1, e))
             elif t == "delete_slide":
                 rId = prs.slides._sldIdLst[idx].get(R + "id")  # noqa: SLF001
                 prs.part.drop_rel(rId)
                 prs.slides._sldIdLst.remove(prs.slides._sldIdLst[idx])  # noqa: SLF001
                 log.append("adapt slide %d: delete_slide" % (idx + 1))
                 break
-            log.append("adapt slide %d: %s" % (idx + 1, t))
+            else:
+                log.append("WARN unknown action type: %s" % t)
     prs.save(str(out_path))
     return out_path
 
 
 def apply_edits_stdlib(deck, plan, log):
-    """纯标准库 OOXML 的 adapt：与 python-pptx 路径同语义（文本/备注/换图/删页）。"""
+    """纯标准库 OOXML 的 adapt：与 python-pptx 路径同语义（文本/备注/换图/删页/加页/移页/样式）。"""
+    font = plan.get("font", {})
+    font_pt = font.get("size_body", 18)
+    title_pt = font.get("size_title", 28)
+    template = plan.get("template", {}).get("path")
+    if template and Path(template).exists() and not font.get("override_template"):
+        ms = read_master_font_sizes(template)
+        if ms:
+            font_pt = float(ms.get("body_pt") or font_pt)
+            title_pt = float(ms.get("title_pt") or title_pt)
+    latin = font.get("latin_override") or ("" if template else font.get("latin", "Arial"))
+    ea = font.get("east_asian") or None
     for edit in plan.get("edits", []):
-        idx = int(edit.get("slide", 0)) - 1
-        if idx < 0 or idx >= len(deck.slide_order):
-            log.append("WARN edit slide index out of range: %s" % edit.get("slide"))
-            continue
+        try:
+            idx = int(edit.get("slide")) - 1 if edit.get("slide") is not None else -1
+        except Exception:  # noqa: BLE001
+            idx = -1
         for act in edit.get("actions", []):
             t = act.get("type")
+            if t == "add_slide":
+                n = deck.adapt_add_slide(act, font_pt, act.get("title_pt") or title_pt, latin, ea)
+                log.append("adapt add_slide: slide %s role=%s (stdlib)" % (n, act.get("role", "content")))
+                continue
+            if t == "move_slide":
+                src = int(act.get("slide") or edit.get("slide") or 0) - 1
+                to = int(act.get("to") or 0) - 1
+                ok = deck.adapt_move_slide(src, to)
+                log.append("adapt move_slide %d->%d ok=%s (stdlib)" % (src + 1, to + 1, bool(ok)))
+                continue
+            if idx < 0 or idx >= len(deck.slide_order):
+                log.append("WARN edit slide index out of range: %s" % edit.get("slide"))
+                continue
             ok = False
             if t == "set_title":
                 ok = deck.adapt_set_title(idx, act.get("text", ""))
@@ -1477,6 +1863,8 @@ def apply_edits_stdlib(deck, plan, log):
                 ok = deck.adapt_set_caption(idx, act.get("text", ""))
             elif t == "replace_picture":
                 ok = deck.adapt_replace_picture(idx, act.get("file"))
+            elif t == "set_style":
+                ok = deck.adapt_set_style(idx, act) > 0
             elif t == "delete_slide":
                 ok = deck.adapt_delete_slide(idx)
                 if ok:
@@ -1567,6 +1955,7 @@ def build_stdlib(plan, out_path, facts, log):
             s.get("caption"),
             s.get("notes") or "",
             font_pt, t_pt, latin, ea,
+            table=_resolve_slide_table(s, facts),
         )
         log.append("fallback slide added: role=%s title=%s" % (role, (s.get("title") or "")[:40]))
     deck.save(out_path)
@@ -1660,7 +2049,7 @@ def main():
     log = []
     try:
         if plan.get("mode") == "adapt" and not args.force_stdlib:
-            build_adapt_pptx(plan, out_path, args.facts, log)
+            build_adapt_pptx(plan, out_path, facts, log)
             engine = "python-pptx(adapt)"
         else:
             try:
@@ -1669,17 +2058,17 @@ def main():
             except ImportError:
                 have_pptx = False
             if have_pptx and not args.force_stdlib:
-                build_generate_pptx(plan, out_path, args.facts, log)
+                build_generate_pptx(plan, out_path, facts, log)
                 engine = "python-pptx"
             else:
-                build_stdlib(plan, out_path, args.facts, log)
+                build_stdlib(plan, out_path, facts, log)
                 engine = "stdlib-ooXML"
     except Exception as e:  # noqa: BLE001
         # python-pptx 失败则尝试后备
         if not args.force_stdlib:
             log.append("python-pptx failed: %s; retrying stdlib" % e)
             try:
-                build_stdlib(plan, out_path, args.facts, log)
+                build_stdlib(plan, out_path, facts, log)
                 engine = "stdlib-ooXML(fallback)"
             except Exception as e2:  # noqa: BLE001
                 print("FATAL build failed: %s | fallback: %s" % (e, e2), file=sys.stderr)

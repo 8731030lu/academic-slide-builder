@@ -41,6 +41,34 @@ REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
 EMU_PER_IN = 914400
 
 
+def _natural_key(p):
+    """按文件名里的数字自然排序（slide-2.png < slide-10.png）。"""
+    return [int(x) if x.isdigit() else x.lower() for x in re.split(r"(\d+)", Path(p).name)]
+
+
+def _copy_png_dir(png_dir_arg, out_dir, render, report, slide_count):
+    """把 --png-dir 的逐页 PNG 复制到 <out-dir>/slides，统计页数并生成拼版。"""
+    pdir = Path(png_dir_arg)
+    if not pdir.exists() or not pdir.is_dir():
+        report["warnings"].append("png-dir not found: %s" % pdir)
+        return []
+    src_pngs = sorted([p for p in pdir.iterdir() if p.is_file() and p.suffix.lower() == ".png"],
+                      key=_natural_key)
+    png_dir = out_dir / "slides"
+    png_dir.mkdir(parents=True, exist_ok=True)
+    for i, p in enumerate(src_pngs, 1):
+        shutil.copy2(p, png_dir / ("slide-%02d.png" % i if len(src_pngs) > 1 else p.name))
+    pngs = sorted(png_dir.glob("*.png"), key=_natural_key)
+    render["pngs"] = [str(p) for p in pngs]
+    render["png_count"] = len(pngs)
+    render["png_source"] = "external(--png-dir)"
+    if pngs:
+        render["contact_sheet"] = _contact_sheet(pngs, out_dir / "preview_contact.png")
+    if len(pngs) != slide_count:
+        report["warnings"].append("png previews count(%d) != slides(%d)" % (len(pngs), slide_count))
+    return pngs
+
+
 def sha256_file(path):
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -442,6 +470,8 @@ def main():
     ap.add_argument("--profile", default=None)
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--pdf", default=None, help="外部渲染的 PDF（平台 office-renderer 等）")
+    ap.add_argument("--png-dir", default=None,
+                    help="外部预渲染的逐页 PNG 目录（平台 pdf-render-tool 等）；会复制到 <out-dir>/slides 并检查页数")
     ap.add_argument("--no-render", action="store_true")
     ap.add_argument("--render-dpi", type=int, default=110)
     ap.add_argument("--font-tol", type=float, default=0.005)
@@ -626,23 +656,26 @@ def main():
                 cov["note"] = "no alphanumeric text in deck; coverage not measured"
         report["checks"]["text_coverage"] = cov
 
-        # 4c. PNG 预览 + 拼版
-        ppm = shutil.which("pdftoppm")
-        if ppm:
-            png_dir = out_dir / "slides"
-            png_dir.mkdir(parents=True, exist_ok=True)
-            try:
-                subprocess.run([ppm, "-png", "-r", str(args.render_dpi), str(pdf), str(png_dir / "slide")],
-                               check=True, capture_output=True, timeout=240)
-                pngs = sorted(png_dir.glob("slide-*.png"))
-                render["pngs"] = [str(p) for p in pngs]
-                render["png_count"] = len(pngs)
-                if pngs:
-                    render["contact_sheet"] = _contact_sheet(pngs, out_dir / "preview_contact.png")
-            except Exception as e:  # noqa: BLE001
-                report["warnings"].append("pdftoppm failed: %s" % e)
-        else:
-            report["warnings"].append("pdftoppm missing: no PNG previews")
+        # 4c. PNG 预览 + 拼版：优先 --png-dir（平台工具预渲染），否则 pdftoppm 从 PDF 渲染
+        pngs = _copy_png_dir(args.png_dir, out_dir, render, report, len(used_layouts)) if args.png_dir else []
+        if not pngs:
+            ppm = shutil.which("pdftoppm")
+            if ppm:
+                png_dir = out_dir / "slides"
+                png_dir.mkdir(parents=True, exist_ok=True)
+                try:
+                    subprocess.run([ppm, "-png", "-r", str(args.render_dpi), str(pdf), str(png_dir / "slide")],
+                                   check=True, capture_output=True, timeout=240)
+                    pngs = sorted(png_dir.glob("slide-*.png"))
+                    render["pngs"] = [str(p) for p in pngs]
+                    render["png_count"] = len(pngs)
+                    render["png_source"] = "pdftoppm"
+                    if pngs:
+                        render["contact_sheet"] = _contact_sheet(pngs, out_dir / "preview_contact.png")
+                except Exception as e:  # noqa: BLE001
+                    report["warnings"].append("pdftoppm failed: %s" % e)
+            elif not args.png_dir:
+                report["warnings"].append("pdftoppm missing: no PNG previews")
         export_check["ok"] = not any("pdf" in c or "coverage" in c or "outside page" in c
                                      for c in report["critical"] if "pdf" in c) and not bbox_res["out_of_page"]
         if bbox_res["out_of_page"] or (cov["min"] is not None and cov["min"] < 0.90):
@@ -650,6 +683,14 @@ def main():
     else:
         export_check["ok"] = None
         export_check["note"] = "no pdf: render skipped or failed; see checks.render"
+        if args.png_dir:
+            pngs = _copy_png_dir(args.png_dir, out_dir, render, report, len(used_layouts))
+            if pngs:
+                if render["status"] == "skipped":
+                    render["status"] = "png_only"
+                    render["renderer"] = "external(--png-dir)"
+                export_check["note"] = ("png previews provided (no pdf): page-count and preview coverage only; "
+                                        "text coverage/bbox checks need --pdf")
     report["checks"]["export"] = export_check
 
     # ---------- 汇总：critical → failed；warnings → partial；其余（含 render skipped）→ ok

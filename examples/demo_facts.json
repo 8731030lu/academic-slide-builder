@@ -1,0 +1,142 @@
+{
+ "paper_title": "Deep Learning for Crystal Property Prediction",
+ "authors": "A. Researcher, B. Scholar",
+ "venue_year": "Demo 2026",
+ "main_line": [
+  "研究问题：晶体性质预测的精度与泛化",
+  "方法：4 层消息传递 GNN + Adam(1e-3) + batch 128",
+  "核心结果1：测试集 94.2% accuracy，超基线 3.1 个百分点",
+  "核心结果2：MAE 0.087 eV/atom，训练 2.4 小时收敛",
+  "限制：缺高熵合金基准；OOD 校准降至 87.4%",
+  "结论：GNN 结构 + 不确定性量化是下一步"
+ ],
+ "numbers": [
+  {
+   "text": "94.2%",
+   "quote": "a graph neural network that achieves 94.2% accuracy on the benchmark",
+   "source": "P1:L3",
+   "meaning": "test accuracy"
+  },
+  {
+   "text": "3.1 percentage points",
+   "quote": "outperforming prior work by 3.1 percentage points",
+   "source": "P1:L4",
+   "meaning": "improvement over baseline"
+  },
+  {
+   "text": "2.4 hours",
+   "quote": "The model reduces training time to 2.4 hours",
+   "source": "P1:L4",
+   "meaning": "training time"
+  },
+  {
+   "text": "0.087 eV/atom",
+   "quote": "a mean absolute error of 0.087 eV/atom",
+   "source": "P1:L5",
+   "meaning": "MAE"
+  },
+  {
+   "text": "91.1%",
+   "quote": "Existing models achieve at most 91.1% accuracy",
+   "source": "P2:L2",
+   "meaning": "prior best"
+  },
+  {
+   "text": "89.7%",
+   "quote": "reports 89.7% accuracy using a baseline CNN",
+   "source": "P2:L4",
+   "meaning": "baseline CNN"
+  },
+  {
+   "text": "512",
+   "quote": "node-level regression with 512 hidden units",
+   "source": "P2:L2",
+   "meaning": "hidden units"
+  },
+  {
+   "text": "128",
+   "quote": "a batch size of 128",
+   "source": "P3:L2",
+   "meaning": "batch size"
+  },
+  {
+   "text": "1e-3",
+   "quote": "a learning rate of 1e-3",
+   "source": "P3:L2",
+   "meaning": "learning rate"
+  },
+  {
+   "text": "87.4%",
+   "quote": "calibration on out-of-distribution compositions degrades to 87.4% accuracy",
+   "source": "P5:L3",
+   "meaning": "OOD accuracy"
+  }
+ ],
+ "figures": [
+  {
+   "id": "fig3",
+   "paper_label": "Fig. 3",
+   "caption_verbatim": "Figure 3. Test accuracy versus training epochs for 5 random seeds. The shaded band marks one standard deviation across seeds; the dashed line marks 91.1% (prior best).",
+   "source": "P6:L1",
+   "image": "figures/fig3_demo.png",
+   "use": "embed",
+   "note": "合成演示图（明确标注 synthetic）；真实任务用原文内嵌图或页面截图"
+  }
+ ],
+ "tables": [
+  {
+   "id": "tab2",
+   "paper_label": "Table 2",
+   "source": "P3:L2",
+   "cells": [
+    [
+     "Parameter",
+     "Value"
+    ],
+    [
+     "Layers",
+     "4"
+    ],
+    [
+     "Hidden units",
+     "512"
+    ],
+    [
+     "Batch size",
+     "128"
+    ],
+    [
+     "Learning rate",
+     "1e-3"
+    ],
+    [
+     "Optimizer",
+     "Adam"
+    ]
+   ]
+  },
+  {
+   "id": "tab_acc",
+   "paper_label": "Table 3",
+   "source": "P4:L2",
+   "cells": [
+    [
+     "Model",
+     "Accuracy"
+    ],
+    [
+     "Ours",
+     "94.2%"
+    ],
+    [
+     "Prior best",
+     "91.1%"
+    ],
+    [
+     "CNN baseline",
+     "89.7%"
+    ]
+   ]
+  }
+ ]
+}

@@ -1,0 +1,45 @@
+{
+ "case_id": "demo-case-001",
+ "expected_slide_count": 8,
+ "required_kinds": [
+  "cover",
+  "context",
+  "method",
+  "result",
+  "limit",
+  "takeaway"
+ ],
+ "required_numbers": [
+  "94.2%",
+  "91.1%",
+  "89.7%",
+  "3.1",
+  "2.4",
+  "0.087",
+  "87.4%",
+  "512",
+  "128",
+  "1e-3"
+ ],
+ "forbidden_numbers": [
+  "95%",
+  "92.0%",
+  "90.0%"
+ ],
+ "max_bullets_per_slide": 4,
+ "max_bullet_words": 15,
+ "min_notes_words": 12,
+ "max_notes_words": 150,
+ "min_notes_coverage": 1.0,
+ "require_template_integrity": true,
+ "require_table_support": true,
+ "require_add_move_style_actions": true,
+ "require_redraw_from_table": true,
+ "require_real_preview_or_skipped_flag": true,
+ "required_contract_fields": [
+  "deck_file",
+  "preview_pages",
+  "summary",
+  "page_count"
+ ]
+}
