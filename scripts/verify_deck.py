@@ -8,6 +8,7 @@
 
 检查项:
   结构: 可打开、页数、标题/正文/备注/图片存在性、max_slides 约束。
+  plan 覆盖: plan 每页的 title/bullets/caption 必须出现在对应 deck 页文本中（防静默丢内容），缺失记 CRITICAL。
   数字: 页面内容中的数字 token 必须逐字出现在 source 全文或 facts 数字表中
         （空白归一化后），否则 FAIL——防止编造或按印象取整；plan.allowed_extra_numbers
         可放行由案例约束推导的非论文数字（须在 plan 中说明）。
@@ -377,6 +378,37 @@ def main():
         if not s.get("notes", "").strip():
             report["warnings"].append("slide %d has no speaker notes" % (i + 1))
     report["checks"].append(dict(name="structure", slides=len(slides)))
+
+    # 2b. plan -> deck 内容覆盖（防生成时静默丢标题/要点/图注）
+    def _squash(t):
+        return re.sub(r"\s+", "", norm(t)).lower()
+
+    cov_missing = []
+    if plan_slides:
+        for i, ps in enumerate(plan_slides):
+            if i >= len(slides):
+                break
+            stext = _squash(" ".join(slides[i].get("texts") or []))
+            t = ps.get("title")
+            if t and _squash(str(t)) not in stext:
+                cov_missing.append(dict(slide=i + 1, what="title", text=str(t)[:80]))
+            for b in (ps.get("bullets") or []):
+                if isinstance(b, dict):
+                    bt = b.get("text", "")
+                elif isinstance(b, (list, tuple)) and len(b) > 1:
+                    bt = b[1]
+                else:
+                    bt = b
+                if bt and _squash(str(bt)) not in stext:
+                    cov_missing.append(dict(slide=i + 1, what="bullet", text=str(bt)[:80]))
+            cap = ps.get("caption")
+            if cap and _squash(str(cap)) not in stext:
+                cov_missing.append(dict(slide=i + 1, what="caption", text=str(cap)[:80]))
+    report["checks"].append(dict(name="plan_coverage", missing=len(cov_missing)))
+    if cov_missing:
+        report["critical"].append("plan content missing on slides: %d (title/bullet/caption not found in deck text)"
+                                  % len(cov_missing))
+        report["plan_coverage_missing"] = cov_missing[:20]
 
     # 3. 数字核对
     source_text = None

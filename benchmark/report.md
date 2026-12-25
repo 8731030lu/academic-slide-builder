@@ -1,6 +1,6 @@
 # Benchmark report — 朴素单次基线 vs Academic Slide Builder（合成演示任务）
 
-- 生成时间（UTC）：2026-12-25T05:51:12Z
+- 生成时间（UTC）：2026-12-25T06:03:26Z
 - 输入：examples/ 合成演示任务（demo-case-001，明确为 synthetic，不是正式案例）
 - 基线：baseline_naive.py：python-pptx 默认模板、3 页事实平铺、无 notes/证据/校验/契约
 - Skill：examples/demo_plan.json + pipeline.py（build→verify_deck→evidence_map→verify_export --no-render→finalize）
@@ -18,12 +18,26 @@
 | 逐页讲稿覆盖率 | 0.0 | 1.0 | 有非空 notes 的页 / 总页数 |
 | 单页最大要点数 | 16 | 3 | Skill 取 plan；基线取事实页段落数 |
 | 叙事角色覆盖 | 1/6 | 6/6 | cover/context/method/result/limit/takeaway |
+| 页级金标准逐页通过（kind/标题/数字/讲稿/证据） | 0/8 | 8/8 | gold_standard.page_gold |
 | verify_deck 通过 / 告警 | —（未运行） | True / 0 | 机械核对数字逐字、结构、溢出、质量告警 |
 | 页级证据引用条数 / unresolved | 0 / — | 15 / 0 | evidence_map.json |
 | verify_export 状态（template_ok） | ok（None） | ok（True） | export_check.json |
 | 契约字段填写数 | 0/4 | 4/4 | result.json 中非空字段 |
 | result.json 状态 | —（无） | complete | finalize 产物 |
-| 端到端耗时（秒） | 0.6（仅生成 deck） | 6.65（提取/画像/管线/定稿） | 本机实测 |
+| 端到端耗时（秒） | 0.41（仅生成 deck） | 3.93（提取/画像/管线/定稿） | 本机实测 |
+
+### 逐页金标准结果（Skill 侧，共 8 页）
+
+| 页 | kind | 标题 | 必含数字 | 讲稿 | 证据 | 通过 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | cover | ✓ | ✓ | ✓ | ✓ | ✓ |
+| 2 | context | ✓ | ✓ | ✓ | ✓ | ✓ |
+| 3 | method | ✓ | ✓ | ✓ | ✓ | ✓ |
+| 4 | result | ✓ | ✓ | ✓ | ✓ | ✓ |
+| 5 | result | ✓ | ✓ | ✓ | ✓ | ✓ |
+| 6 | result | ✓ | ✓ | ✓ | ✓ | ✓ |
+| 7 | limit | ✓ | ✓ | ✓ | ✓ | ✓ |
+| 8 | takeaway | ✓ | ✓ | ✓ | ✓ | ✓ |
 
 ## 能说明什么 / 不能说明什么
 

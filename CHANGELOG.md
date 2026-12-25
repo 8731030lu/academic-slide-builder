@@ -10,6 +10,7 @@
 - **管线与交付**：新增 `scripts/pipeline.py`（extract/profile 若缺 → build → verify_deck → evidence_map → verify_export → 预览/交付件，给 `--result-fields` 时含 finalize）；`finalize.py` 修复源/目标同路径复制 (`PermissionError`)。
 - **示例/测试/基准**：新增 `examples/`（make_demo_fixtures.py、demo_case/facts/plan、gold_standard.json、README）、`tests/test_skill.py`（临时目录便携自测）、`benchmark/`（baseline_naive.py、run_benchmark.py、实测 report.md/report.json）；根目录补 `LICENSE.txt`、`CHANGELOG.md`。
 - **文档**：SKILL.md / SUBMISSION.md / schemas.md 统一六阶段主路径，补 table / 9 动作 / quality / png_only / render_chart / pipeline 说明。
+- **预检加固（同日）**：修复 python-pptx 路径无正文占位符版式（`blank`/`section` 等）静默丢要点、无副标题占位符丢副标题（自动文本框回退）；标准库 `section/title` 不再丢弃 bullets；`verify_deck` 新增 `plan_coverage`（plan 标题/要点/图注未上屏 → CRITICAL）；SKILL 增加「examples/tests/benchmark 正式运行不要执行」预算护栏与 status 口径；新增 `tests/test_stress.py`（中文无模板、4:3 模板、版式名失效、缺图、重复构建、超页、模板篡改、模板缺失 8 项）；`gold_standard.json` 增加 `page_gold` 逐页金标准，benchmark 输出逐页结果（Skill 8/8）。
 
 ## v3 — 2026-12-19
 

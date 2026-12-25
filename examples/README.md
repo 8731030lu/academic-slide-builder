@@ -10,7 +10,7 @@
 | `demo_case.json` | 契约：case_id=demo-case-001，max_slides=12，output_contract 4 字段 |
 | `demo_facts.json` | 逐字事实：10 个数字（含 quote / P页:L行）、1 个图、1 个数据表 `tab2` |
 | `demo_plan.json` | 8 页（cover/context/method/result×3/limit/takeaway），每页有讲稿、numbers、evidence |
-| `gold_standard.json` | 本示例的金标准断言（页数、叙事角色、必含数字、禁用数字、要点/讲稿上限、表格/动作/重绘要求） |
+| `gold_standard.json` | 本示例的金标准断言（页数、叙事角色、必含数字、禁用数字、要点/讲稿上限、表格/动作/重绘要求）+ `page_gold` 逐页金标准（每页 kind/标题关键词/必含数字/讲稿/证据） |
 
 ## 快速跑通（约 10–20 秒；不联网）
 
@@ -37,8 +37,9 @@ python3 ../scripts/pipeline.py --case demo_case.json --plan demo_plan.json --fac
 ## 自测与基准
 
 ```bash
-python3 ../tests/test_skill.py          # 便携自测（临时目录内重跑全部功能，含表格/adapt 9 动作/重绘/png-dir）
-python3 ../benchmark/run_benchmark.py    # 生成 benchmark/report.json / report.md（记录本次实测）
+python3 ../tests/test_skill.py          # 便携自测（临时目录内重跑全部功能，含表格/adapt 9 动作/重绘端到端/png-dir）
+python3 ../tests/test_stress.py         # 压力测试（中文无模板/4:3 模板/版式名失效/缺图/重复构建/超页/模板篡改/模板缺失）
+python3 ../benchmark/run_benchmark.py    # 生成 benchmark/report.json / report.md（含逐页金标准，记录本次实测）
 ```
 
 所有示例数字与图只用于演示 Skill 的机械检查；正式案例结果由平台在固定案例上评测。

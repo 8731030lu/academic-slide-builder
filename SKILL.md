@@ -20,14 +20,14 @@ description: 把论文/研究材料做成可编辑、可核验的学术演示稿
 5. **每页可追溯**：每页填 `evidence`（`P页:L行`，行号来自 source.json）与 `numbers`/`figure_refs`；evidence_map 由脚本生成。
 6. **每页写讲稿**（notes）：先讲 claim、再展开、最后指图；建议 30–90 秒口语化讲解（至少 12 词；超过 150 词或预计 >150 秒 `verify_deck` 会告警，见 `quality`）。
 7. **导出检查与真实预览（强制性）**：`verify_export.py` 检查模板完整性、显式字体、图片裁切/纵横比/越界；**有平台渲染工具（`environment/resources.yaml` 中的 office-renderer / pdf-render-tool）或 soffice 时，必须产出真实 PDF 或逐页 PNG 做回检并把预览落到 `/app/output/previews/`**：有 PDF → `--pdf`（页数/逐页文本覆盖/越界）；只有逐页 PNG → `--png-dir`（预览+contact sheet，`render.status=png_only`）。result.json 的 `previews` 字段必须指向这些真实渲染图，不得用空图/脚本伪图。**只有环境确实没有渲染能力时**才允许 `render=skipped`（不降级 status），且必须写进 uncertainty，不得谎报。
-8. **诚实汇报**：状态只能是 complete/partial/failed；缺材料、缺工具、缺渲染都写进 uncertainty 与运行日志；不虚构文件或数据。
+8. **诚实汇报与状态口径**：`status` 只能是 complete/partial/failed。有 critical（数字不匹配、空页/无讲稿、模板完整性破坏、导出失败且未修复）→ 修复后重交；确实无法修复 → partial 或 failed 并在 uncertainty 写明。契约字段或必需文件缺失 → partial/failed。**仅有 warning（quality 告警、字体不在系统、`render=skipped` 或 `png_only`）且内容检查 `passed=true` 时，`status` 可保持 `complete`**，但必须把每条未闭环告警与「未做 PDF 文本回检」写进 uncertainty。不得虚构文件、数据或完成度。
 9. **尽早落盘**：关键中间产物（source、template_profile、facts、plan、deck、报告）及时复制到 /app/output，防止超时丢成果。
 
 ## 输入（运行环境）
 
 - 输入：`/input/case.json` 与 `/input/task.md`（先完整读）；材料（论文 PDF、模板 pptx、起始稿、数据表）路径在 case.json 中，**实际读文件**。
 - 输出目录 `/app/output`；工作目录 `/app/work`；脚本在 `/skills/weekly-skill/scripts/`（先 `ls` 确认实际位置）。
-- 预算：64 次模型请求、900 秒、单次回复 ≤16384 tokens。**默认只跑核心路径（下面阶段 0–6）**；可选增强只在剩余预算允许时启用。脚本承担机械工作，模型只做内容判断。
+- 预算：64 次模型请求、900 秒、单次回复 ≤16384 tokens。**默认只跑核心路径（下面阶段 0–6）**；可选增强只在剩余预算允许时启用。脚本承担机械工作，模型只做内容判断。**`examples/`、`tests/`、`benchmark/` 仅本地开发自查，正式案例运行不要执行**（节省预算，且可能依赖 matplotlib/Pillow 等未装库）。
 
 ## 脚本清单（scripts/）
 
@@ -122,9 +122,10 @@ cd /app/work && python3 /skills/weekly-skill/scripts/verify_deck.py \
 - 按严重度处理：
   1. **未匹配数字（critical）**：改回 source 逐字原文 / 更新 facts，重建新版本并记 change_log。
   2. **无讲稿/空页（critical）**：补 notes 或删页。
-  3. **溢出告警**：该页在现用字号下估算仍溢出 → 删字/拆页（不要默认改 override_template）；fit 回退已由 build 做。
-  4. **内容质量告警（v4，`report.quality`）**：`bullets_over`（>4 条或单条过长）→ 删减/拆页；`notes_short`/`notes_long`（<12 词或 >150 词/150 秒）→ 改写到 30–90 秒；`kinds_missing`（缺 cover/context/method/result/limit/takeaway）→ 补叙事角色；`figure_refs_unknown`/`figure_order_unusual` → 修引用或调整页序；`table_with_bullets` → 二选一或拆页。
-  5. 其余告警（重复标题、图注等）按报告逐条修，最多 3 轮；未解决项写进 uncertainty。
+  3. **plan 内容未上屏（critical，`plan_coverage_missing`）**：标题/要点/图注在 deck 对应页找不到 → 查版式占位符；build 已对无正文占位符版式（blank/section 等）回退文本框，若仍缺失则重建并核对 build_log。
+  4. **溢出告警**：该页在现用字号下估算仍溢出 → 删字/拆页（不要默认改 override_template）；fit 回退已由 build 做。
+  5. **内容质量告警（v4，`report.quality`）**：`bullets_over`（>4 条或单条过长）→ 删减/拆页；`notes_short`/`notes_long`（<12 词或 >150 词/150 秒）→ 改写到 30–90 秒；`kinds_missing`（缺 cover/context/method/result/limit/takeaway）→ 补叙事角色；`figure_refs_unknown`/`figure_order_unusual` → 修引用或调整页序；`table_with_bullets` → 二选一或拆页。
+  6. 其余告警（重复标题、图注等）按报告逐条修，最多 3 轮；未解决项写进 uncertainty。
 - **强制真实预览（v4 必做）**：用平台 resources.yaml 的 `office-renderer` 把 deck 转 PDF（或 `pdf-render-tool` 转逐页 PNG），然后跑一次导出回检：
   ```bash
   python3 /skills/weekly-skill/scripts/verify_export.py --deck /app/work/decks/deck_vN.pptx \
@@ -161,18 +162,11 @@ python3 /skills/weekly-skill/scripts/finalize.py \
   [--export-check /app/work/export_check/export_check.json] [--run-log /app/work/run_log.jsonl] \
   [--diff /app/work/diff_v2.json] --out-dir /app/output
 ```
-`--previews` 指向真实渲染预览目录（`export_check/slides` 或 `/app/output/previews`，优先复制到 output 再传）。
-finalize 把 result.json（case_id、contract 全部字段、status、checks、sources、uncertainty、change_records 等）与全部产物落盘，并打印缺失字段/缺失文件（含修复提示）——逐条处理后重跑。`output_contract` 兼容 dict / 字段名列表 / 对象列表 / 嵌套 fields|required|properties 四种形状。`--export-check`、`--run-log`、`--diff` 按是否生成过传入即可。
+`--previews` 指向真实渲染预览目录（`export_check/slides` 或 `/app/output/previews`）。finalize 把 result.json（case_id、contract 全字段、status、checks、sources、uncertainty、change_records 等）与产物落盘并打印缺失字段/文件；逐条处理后重跑。`output_contract` 兼容 dict / 字段名列表 / 对象列表 / 嵌套 fields|required|properties 四种形状。status 口径按硬性规则 8：critical 未修复才 partial/failed；只有 warning/skipped/png_only 时可 complete，但写进 uncertainty。
 
 ## 可选增强（在剩余预算内按需启用，不是必跑）
 
-1. **`verify_export.py`（有真实 PDF / PNG 时必跑）**：
-   ```bash
-   python3 /skills/weekly-skill/scripts/verify_export.py \
-     --deck decks/deck_vN.pptx --profile template_profile.json \
-     --out-dir export_check [--pdf <平台渲染PDF> | --png-dir <逐页PNG目录>] [--allow-font <plan.font.east_asian>]
-   ```
-   `--pdf`：页数一致、逐页文本覆盖 ≥0.90（0.90–0.99 警告，大小写不敏感）、无越界词框即通过；同时产出逐页 PNG 预览与 contact sheet。`--png-dir`：复制平台渲染 PNG 为预览并生成 contact sheet（无 PDF 时 `render.status=png_only`，不降级；张数≠页数→警告）。无渲染器时 `render=skipped` 不降级，写 uncertainty。
+1. **`verify_export.py`**：有真实 PDF/PNG 时**必跑**，用法见阶段 5（`--pdf` 回检页数/覆盖/越界；`--png-dir` 落预览，`png_only` 不降级；无渲染器才 `skipped`+uncertainty）。
 2. **`pipeline.py`（省请求的机械管线）**：内容定稿后一条命令跑 build→verify_deck→evidence_map→verify_export→预览/交付件复制（给 `--result-fields` 时含 finalize）：
    ```bash
    python3 /skills/weekly-skill/scripts/pipeline.py --case case.json --plan plan.json --facts facts.json \
@@ -180,16 +174,8 @@ finalize 把 result.json（case_id、contract 全部字段、status、checks、s
      [--pdf rendered.pdf | --png-dir previews/ | --no-render] [--result-fields work/result_fields.json]
    ```
 3. **`render_chart.py`**：`use="redraw"` 时按 `facts.tables[].cells` 真实数值出图（bar/hbar/line/scatter；非数值/缺表 exit 2）。
-4. **`plan_skeleton.py`**：长论文/页数受限时先出骨架，再在骨架上填内容。
-5. **`diff_decks.py` + 回滚**：多版本修改时证明未改页未动、模板部件一致：
-   ```bash
-   python3 /skills/weekly-skill/scripts/diff_decks.py \
-     --base decks/deck_v1.pptx --new decks/deck_v2.pptx --out diff_v2.json \
-     --change-log change_log.json --version 2
-   # 回退：
-   python3 /skills/weekly-skill/scripts/diff_decks.py --rollback 1 \
-     --decks-dir decks --out decks/deck_v3.pptx --change-log change_log.json --why "回退到 v1"
-   ```
+4. **`plan_skeleton.py`**：长论文/页数受限时先出骨架，再填内容。
+5. **`diff_decks.py` + 回滚**：多版本修改时证明未改页未动、模板部件一致：`diff_decks.py --base decks/deck_v1.pptx --new decks/deck_v2.pptx --out diff_v2.json --change-log change_log.json --version 2`；回退 `--rollback 1 --decks-dir decks --out decks/deck_v3.pptx --change-log change_log.json --why "回退到 v1"`。
 
 ## 版本与 change_log 纪律
 

@@ -41,5 +41,91 @@
   "preview_pages",
   "summary",
   "page_count"
+ ],
+ "page_gold": [
+  {
+   "slide": 1,
+   "kind": "cover",
+   "title_keyword": "Deep Learning",
+   "required_numbers": [],
+   "require_notes": true,
+   "evidence_optional": true
+  },
+  {
+   "slide": 2,
+   "kind": "context",
+   "title_keyword": "Research Problem",
+   "required_numbers": [
+    "91.1%",
+    "89.7%"
+   ],
+   "require_notes": true
+  },
+  {
+   "slide": 3,
+   "kind": "method",
+   "title_keyword": "Method",
+   "required_numbers": [
+    "4",
+    "512",
+    "128",
+    "1e-3",
+    "2.4"
+   ],
+   "require_notes": true
+  },
+  {
+   "slide": 4,
+   "kind": "result",
+   "title_keyword": "Main Result",
+   "required_numbers": [
+    "94.2%",
+    "3.1",
+    "0.087"
+   ],
+   "require_notes": true
+  },
+  {
+   "slide": 5,
+   "kind": "result",
+   "title_keyword": "Fig. 3",
+   "required_numbers": [
+    "5",
+    "91.1%"
+   ],
+   "require_notes": true
+  },
+  {
+   "slide": 6,
+   "kind": "result",
+   "title_keyword": "Comparison",
+   "required_numbers": [
+    "94.2%",
+    "91.1%",
+    "89.7%"
+   ],
+   "require_notes": true
+  },
+  {
+   "slide": 7,
+   "kind": "limit",
+   "title_keyword": "Limitations",
+   "required_numbers": [
+    "87.4%"
+   ],
+   "require_notes": true
+  },
+  {
+   "slide": 8,
+   "kind": "takeaway",
+   "title_keyword": "Conclusions",
+   "required_numbers": [
+    "94.2%",
+    "3.1",
+    "0.087",
+    "2.4"
+   ],
+   "require_notes": true
+  }
  ]
 }

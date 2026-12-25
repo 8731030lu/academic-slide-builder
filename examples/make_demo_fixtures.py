@@ -49,6 +49,7 @@ PAGES = [
         "Our model achieves 94.2% accuracy on the test set (Table 3), outperforming the baseline",
         "by 3.1 percentage points. The mean absolute error is 0.087 eV/atom.",
         "Figure 3 shows the learning curves for 5 random seeds.",
+        "Table 3. Accuracy comparison on the test set.",
     ]),
     ("page 5", [
         "4. Discussion",

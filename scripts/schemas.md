@@ -280,7 +280,8 @@
 {
   "deck": "decks/deck_v1.pptx", "opener": "python-pptx", "slide_count": 8,
   "passed": true,
-  "checks": [{"name": "structure", "slides": 8}, {"name": "numbers", "checked": 26, "unmatched": 0}],
+  "checks": [{"name": "structure", "slides": 8}, {"name": "plan_coverage", "missing": 0},
+             {"name": "numbers", "checked": 26, "unmatched": 0}],
   "critical": [], "warnings": [],
   "font_estimate": {"body_pt": 32.0, "title_pt": 44.0, "source": "template_master_txStyles|plan.font|plan.font(override_template)",
                     "template": "/input/materials/template.pptx"},
@@ -293,6 +294,8 @@
 ```
 
 规则（v3）：有模板且未 `override_template` 时，`font_estimate.source=template_master_txStyles`，溢出估算逐页取该页正文占位符在版式/master 中继承的字号（如 Section Header 20pt、Title and Content 32pt）；若该页文本框有显式 run 字号（build 的 fit 回退），**优先用该显式字号**（`collect_texts_pptx` 的 `boxes[].sz_pt`），因此 fit 回退后不会重复报溢出。`overflow` 命中只产生 warning（不改变 passed），提示需要删字/拆页；无模板或 override 时用 plan.font 字号。`critical` 非空 → passed=false、exit 1。
+
+规则（v4）：新增 `plan_coverage`（plan → deck 内容覆盖）：generate 模式每页 plan 的 `title`、每条 `bullets[].text`、`caption` 归一化去空白后必须出现在 deck 对应页文本中；任一缺失记 CRITICAL（`plan_coverage_missing` 列出 slide/what/text），防止无正文占位符版式静默丢要点/图注。adapt 模式 plan_slides 为空跳过。
 
 规则（v4）：新增 `quality` 内容质量检查（只产生 warning，不改变 passed；检查对象为 plan 与生成的 deck 文本，adapt 模式仅查讲稿/结构）：
 - `bullets_over`：一页 >4 条要点，或单条 >25 CJK 字 / >15 词（中英按字符统计）。
@@ -331,7 +334,8 @@ case.json 中的 `output_contract`（或 outputContract/contract/outputs/result_
 }
 ```
 
-取值规则：文件类字段填相对 /app/output 的路径；数值类填数字；文本类填字符串。填不出如实留空并在 uncertainty 说明；finalize 会报 `missing_fields` + `missing_hints` 并以 exit 1 提示补齐。contract 缺失时只填 status 与 uncertainty。finalize 的 result.json 额外登记 `export_check.json`、`template_profile.json`、`run_log.jsonl`、`diff_*.json`，`checks` 里汇总 `content`（verify_report）与 `template_export`（export_check）。
+取值规则：文件类字段填相对 /app/output 的路径；数值类填数字；文本类填字符串。填不出如实留空并在 uncertainty 说明；finalize 会报 `missing_fields` + `missing_hints` 并以 exit 1 提示补齐。contract 缺失时只填 status 与 uncertainty。finalize 的 result.json 额外登记 `export_check.json`、`template_profile.json`、`run_log.jsonl`、`diff_*.json`，`checks` 里汇总 `content`（verify_report，仅 critical 使 passed=false，warnings 不影响）与 `template_export`（export_check）。
+**status 口径（v4）**：critical 未修复（数字/图注不匹配、空页/无讲稿、模板完整性破坏、导出 PDF 覆盖 <0.90/越界/页数不符）或必需文件/契约字段缺失 → `partial`/`failed`；**仅有 warning（quality 告警、系统缺字体、`render=skipped` 或 `png_only`）且 `verify_report.passed=true` 时用 `complete`**，并在 `uncertainty` 逐条写明未闭环告警与未做 PDF 回检；不得把 skipped 写成已渲染。
 
 ## 8. change_log.json（版本记录，数组，每轮构建追加）
 
@@ -356,5 +360,6 @@ case.json 中的 `output_contract`（或 outputContract/contract/outputs/result_
 | PDF 文本覆盖 < 0.90 | 该页文字被裁/丢字：缩短要点、拆页或让 build 自动回退字号；重跑 verify_export |
 | 渲染器缺失 | verify 如实记录 skipped/png_only；有平台 PDF 时 `--pdf` 回检、有平台逐页 PNG 时 `--png-dir` 落预览；未做 PDF 回检写进 uncertainty，不谎报已渲染 |
 | 表格与要点同页（table_with_bullets） | 同页只有表格或只有要点；大表单独成页 |
+| plan 内容未上屏（plan_coverage critical） | 标题/要点/图注没写进 deck：检查版式是否有正文占位符（build 已对 blank/section/title 回退文本框）；仍缺失则重建并查 build_log |
 | redraw 非数值/缺表（exit 2） | 只用 facts.tables 真有数值的表；否则改用原文图/页面截图 embed，不放重绘示意图 |
 | python-pptx 不可用 | build_deck 自动落到纯标准库 OOXML 路径（generate 与 adapt 全部动作均支持；表格用 a:tbl，标题/图注无项目符号） |

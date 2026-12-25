@@ -38,9 +38,10 @@ The default path is six stages 0–6 (contract → extract/profile → facts →
 | `scripts/stage_log.py` | append stage records to `run_log.jsonl` |
 | `scripts/finalize.py` | assemble `/app/output` artefacts + `result.json` from `output_contract` |
 | `scripts/schemas.md` | JSON schemas, rules, failure-handling table |
-| `examples/` | synthetic demo paper/template generator + demo case/facts/plan + `gold_standard.json` (text only; fixtures generated at runtime) |
-| `tests/test_skill.py` | portable self-test in a temp dir (pipeline, tables, adapt actions, `--png-dir`, quality, chart redraw) |
-| `benchmark/` | naive single-shot baseline + `run_benchmark.py` + measured `report.md` / `report.json` |
+| `examples/` | synthetic demo paper/template generator + demo case/facts/plan + `gold_standard.json` with per-slide `page_gold` (text only; fixtures generated at runtime) |
+| `tests/test_skill.py` | portable self-test in a temp dir (pipeline, tables, adapt actions, `--png-dir`, quality, chart redraw end-to-end) |
+| `tests/test_stress.py` | stress matrix: Chinese no-template (pptx+stdlib), 4:3 template, broken layout_map, missing figure, repeated-build diff, max_slides exit 3, tampered template, missing template fallback |
+| `benchmark/` | naive single-shot baseline + `run_benchmark.py` + measured `report.md` / `report.json` (with per-slide gold results) |
 
 ## Quick start
 
@@ -78,8 +79,10 @@ Runnable synthetic demo: `cd examples && python3 make_demo_fixtures.py` then fol
 - Negative tests: 13 slides > max 12 → exit 3; tampered master → template integrity critical; squished image → critical; `srcRect` crop → critical; image off-page → critical; 7-page PDF vs 8 slides → critical; unknown font → warning; contract field missing → `missing_fields` + `missing_hints`, exit 1.
 - Clean-room end-to-end (extract → profile → skeleton → build → verify → export → evidence → finalize): rc=0, `status=complete`, 8 previews, `checks={content, template_export}`, 8-line run log.
 - v4 features: native tables on both engines (`table.ref` → `facts.tables[].id` or verbatim cells) pass `verify_deck` with `warnings=0` and render in WPS; adapt `add_slide` / `move_slide` / `set_style` produce identical 8-slide order and styled title runs in python-pptx and stdlib; `--png-dir` with 8 PNGs → `status=ok render=png_only`, with 7 → `partial` + count warning; `quality` flags over-dense bullets / very short notes without changing `passed`; `render_chart.py` refuses non-numeric tables (exit 2); stdlib fallback title/caption fixes raise WPS export coverage from 0.63 to 1.0.
-- Portable self-test `tests/test_skill.py`: all 7 groups pass in a temp dir.
-- Benchmark `benchmark/run_benchmark.py` (synthetic demo, naive single-shot baseline vs skill pipeline): 8 vs 3 slides, template parts preserved True vs False, notes coverage 1.0 vs 0.0, narrative kinds 6/6 vs 1/6, max bullets per slide 3 vs 16, evidence citations 15 vs 0, contract fields 4/4 vs 0/4; both find 10/10 required numbers (recorded as measured).
+- Portable self-test `tests/test_skill.py`: all 9 groups pass in a temp dir (incl. redraw end-to-end: table → chart → slide → verify warnings=0).
+- Stress matrix `tests/test_stress.py`: all 8 cases pass (Chinese no-template on pptx+stdlib, 4:3 template warnings=0, invalid layout_map fallback, missing figure produces quality warning + coverage critical while build survives, repeated builds diff all slides unchanged, max_slides exit 3, tampered template critical, missing template path falls back to default theme).
+- Benchmark `benchmark/run_benchmark.py` (synthetic demo, naive single-shot baseline vs skill pipeline): 8 vs 3 slides, template parts preserved True vs False, notes coverage 1.0 vs 0.0, narrative kinds 6/6 vs 1/6, max bullets per slide 3 vs 16, evidence citations 15 vs 0, contract fields 4/4 vs 0/4, per-slide gold 8/8 vs 0/8; both find 10/10 required numbers (recorded as measured).
+- Pre-submit hardening found and fixed a real silent content-loss bug: on layouts without a body placeholder (`blank` conclusions, `section`) the python-pptx path dropped bullets; the stdlib path also dropped `section` bullets. `build_deck` now falls back to textboxes for bullets/subtitles, and `verify_deck` adds `plan_coverage` (plan title/bullets/caption missing from the corresponding slide → CRITICAL, `plan_coverage_missing`). Clean-room `numbers_checked` rose 26→30 with `warnings=0`.
 
 ## Known limits
 
@@ -97,7 +100,8 @@ Runnable synthetic demo: `cd examples && python3 make_demo_fixtures.py` then fol
 - `finalize.py`: skip self-copy when source and destination resolve to the same file (fixes Windows `PermissionError` when pipeline finalizes into the same output dir).
 - `pipeline.py`: one-call mechanical pipeline with source/profile auto-discovery, previews copied to `output/previews/`, optional finalize.
 - `render_chart.py`: numeric `facts.tables` → matplotlib chart (bar/hbar/line/scatter), exit 2 on missing/non-numeric tables.
-- Added `examples/`, `tests/test_skill.py`, `benchmark/`, `LICENSE.txt` (MIT), `CHANGELOG.md`; docs updated to six-stage path and new features.
+- Added `examples/`, `tests/test_skill.py`, `tests/test_stress.py`, `benchmark/`, `LICENSE.txt` (MIT), `CHANGELOG.md`; docs updated to six-stage path and new features.
+- Post-v4 hardening: python-pptx bullet/subtitle textbox fallback when a layout lacks the placeholder; stdlib `section`/`title` no longer drop bullets; `verify_deck` `plan_coverage` critical; SKILL budget guard for `examples/tests/benchmark` and explicit status semantics; `gold_standard.json` per-slide `page_gold` + benchmark per-slide table; dry-run validated before submission.
 
 ## Changes in v3 (relative to v2)
 

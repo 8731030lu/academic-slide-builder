@@ -54,10 +54,10 @@ def part_hashes(path):
 
 
 def deck_info(path):
-    """从 pptx 读取：页数、全文（含表格）、notes 覆盖、单页最大段落数。"""
+    """从 pptx 读取：页数、逐页全文（含表格）、逐页 notes、笔记覆盖、单页最大段落数。"""
     from pptx import Presentation
     prs = Presentation(str(path))
-    texts, notes_have, max_paras = [], 0, 0
+    texts, notes_list, notes_have, max_paras = [], [], 0, 0
     for sl in prs.slides:
         stexts = []
         for sh in sl.shapes:
@@ -80,10 +80,41 @@ def deck_info(path):
                 nt = sl.notes_slide.notes_text_frame.text.strip() if sl.notes_slide.notes_text_frame else ""
         except Exception:  # noqa: BLE001
             nt = ""
+        notes_list.append(nt)
         if nt:
             notes_have += 1
-    return {"slide_count": len(prs.slides), "texts": texts, "notes_slides": notes_have,
-            "max_body_paragraphs": max_paras}
+    return {"slide_count": len(prs.slides), "texts": texts, "notes_list": notes_list,
+            "notes_slides": notes_have, "max_body_paragraphs": max_paras}
+
+
+def page_gold_results(gold, info, plan_slides=None, kinds=None):
+    """逐页金标准：kind、标题关键词、必含数字、讲稿、证据（plan.evidence 或 evidence_optional）。"""
+    out = []
+    for i, g in enumerate(gold.get("page_gold") or []):
+        has = i < info["slide_count"]
+        txt = info["texts"][i] if has else ""
+        notes = info["notes_list"][i] if has else ""
+        kind = None
+        if kinds is not None:
+            kind = kinds[i] if i < len(kinds) else None
+        elif plan_slides is not None and i < len(plan_slides):
+            kind = plan_slides[i].get("kind")
+        checks = {
+            "slide_exists": has,
+            "kind_ok": bool(has and kind == g.get("kind")) if kind is not None else False,
+            "title_ok": bool(has and g.get("title_keyword", "") in txt),
+            "numbers_ok": bool(has and all(str(n) in txt for n in (g.get("required_numbers") or []))),
+            "notes_ok": bool(has and notes) if g.get("require_notes", True) else True,
+            "evidence_ok": True,
+        }
+        if not g.get("evidence_optional", False):
+            ev = None
+            if plan_slides is not None and i < len(plan_slides):
+                ev = plan_slides[i].get("evidence")
+            checks["evidence_ok"] = bool(has and ev)
+        checks["passed"] = all(checks.values())
+        out.append({"slide": g.get("slide", i + 1), "kind": g.get("kind"), "checks": checks})
+    return out
 
 
 def main():
@@ -150,6 +181,7 @@ def main():
         sk_max_bul = max(len(s.get("bullets") or []) for s in plan["slides"])
         sk_sources = sum(len(s.get("sources") or []) for s in em.get("slides", []))
         sk_contract = sum(1 for k in gold["required_contract_fields"] if k in res and res[k] not in (None, "", [], {}))
+        sk_pg = page_gold_results(gold, sk, plan_slides=plan["slides"])
 
         # ---- 指标：朴素基线 ----
         na_deck = ex / "work" / "decks" / "naive.pptx"
@@ -159,6 +191,7 @@ def main():
         na_text = "\n".join(na["texts"])
         na_required = sum(1 for n in gold["required_numbers"] if str(n) in na_text)
         na_forbidden = sum(1 for n in gold["forbidden_numbers"] if str(n) in na_text)
+        na_pg = page_gold_results(gold, na, kinds=["cover", None, None])
         r, _ = run([sys.executable, str(SCRIPTS / "verify_export.py"), "--deck", str(na_deck),
                     "--out-dir", str(ex / "work" / "export_naive"), "--no-render"], cwd=ex)
         na_ec = load(ex / "work" / "export_naive" / "export_check.json")
@@ -174,6 +207,9 @@ def main():
             "max_bullets_on_a_slide": {"naive": na["max_body_paragraphs"], "skill": sk_max_bul},
             "narrative_kinds_covered": {"naive": 1, "skill": len(sk_kinds), "of": len(gold["required_kinds"]),
                                         "skill_kinds": sk_kinds},
+            "page_gold_passed": {"naive": sum(1 for x in na_pg if x["checks"]["passed"]),
+                                 "skill": sum(1 for x in sk_pg if x["checks"]["passed"]),
+                                 "of": len(sk_pg)},
             "verify_deck_passed": {"naive": None, "skill": bool(vr["passed"])},
             "verify_deck_warnings": {"naive": None, "skill": len(vr["warnings"])},
             "evidence_citations": {"naive": 0, "skill": sk_sources},
@@ -186,6 +222,7 @@ def main():
             "wall_time_s": {"naive": round(dt_base, 2), "skill": round((time.time() - t0), 2)},
         }
         report["metrics"] = metrics
+        report["page_gold_results"] = {"naive": na_pg, "skill": sk_pg}
         report["skill_notes"] = {
             "verify_report_passed": vr["passed"], "verify_warnings": vr["warnings"],
             "export_warnings": ec.get("warnings"), "export_render": ec["checks"]["render"]["status"],
@@ -199,6 +236,15 @@ def main():
         (HERE / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
 
         m = metrics
+        pg_rows = ["", "### 逐页金标准结果（Skill 侧，共 %d 页）" % len(sk_pg), "",
+                   "| 页 | kind | 标题 | 必含数字 | 讲稿 | 证据 | 通过 |",
+                   "| --- | --- | --- | --- | --- | --- | --- |"]
+        for x in sk_pg:
+            c = x["checks"]
+            yn = lambda b: "✓" if b else "✗"
+            pg_rows.append("| %s | %s | %s | %s | %s | %s | %s |" % (
+                x["slide"], x["kind"], yn(c.get("title_ok")), yn(c.get("numbers_ok")),
+                yn(c.get("notes_ok")), yn(c.get("evidence_ok")), yn(c.get("passed"))))
         lines = [
             "# Benchmark report — 朴素单次基线 vs Academic Slide Builder（合成演示任务）",
             "",
@@ -229,6 +275,9 @@ def main():
             "| 叙事角色覆盖 | %s/%s | %s/%s | cover/context/method/result/limit/takeaway |" % (
                 m["narrative_kinds_covered"]["naive"], m["narrative_kinds_covered"]["of"],
                 m["narrative_kinds_covered"]["skill"], m["narrative_kinds_covered"]["of"]),
+            "| 页级金标准逐页通过（kind/标题/数字/讲稿/证据） | %s/%s | %s/%s | gold_standard.page_gold |" % (
+                m["page_gold_passed"]["naive"], m["page_gold_passed"]["of"],
+                m["page_gold_passed"]["skill"], m["page_gold_passed"]["of"]),
             "| verify_deck 通过 / 告警 | —（未运行） | %s / %s | 机械核对数字逐字、结构、溢出、质量告警 |" % (
                 m["verify_deck_passed"]["skill"], m["verify_deck_warnings"]["skill"]),
             "| 页级证据引用条数 / unresolved | 0 / — | %s / %s | evidence_map.json |" % (
@@ -242,6 +291,7 @@ def main():
             "| result.json 状态 | —（无） | %s | finalize 产物 |" % m["result_status"]["skill"],
             "| 端到端耗时（秒） | %s（仅生成 deck） | %s（提取/画像/管线/定稿） | 本机实测 |" % (
                 m["wall_time_s"]["naive"], m["wall_time_s"]["skill"]),
+            *pg_rows,
             "",
             "## 能说明什么 / 不能说明什么",
             "",

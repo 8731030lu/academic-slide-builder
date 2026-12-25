@@ -217,6 +217,41 @@ def main():
                  "--table", "nope", "--out", str(ex / "figures" / "bad2.png")], cwd=ex, allow_fail=True)
         assert r.returncode == 2
         print("ok render_chart")
+
+        # 7) redraw 端到端：render_chart → plan.figure → build → verify_deck（captions/numbers verbatim）
+        rp = load(ex / "demo_plan.json")
+        for s in rp["slides"]:
+            if s.get("role") == "picture":
+                s["title"] = "Table 3. Accuracy comparison on the test set."
+                s["claim"] = "Ours 94.2% exceeds prior best 91.1% and CNN baseline 89.7%."
+                s.pop("figure_refs", None)
+                s["figure"] = {"file": "figures/fig_tab_acc.png", "ref": "tab_acc",
+                               "note": "redrawn from facts.tables tab_acc"}
+                s["caption"] = "Table 3. Accuracy comparison on the test set."
+                s["numbers"] = ["94.2%", "91.1%", "89.7%"]
+                s["evidence"] = ["P4:L2", "P4:L6"]
+                s["notes"] = ("The chart redraws Table 3 directly from the paper's reported accuracies: "
+                              "94.2% for our model, 91.1% for the prior best, and 89.7% for the CNN baseline.")
+        (ex / "plan_redraw.json").write_text(json.dumps(rp, ensure_ascii=False, indent=1), encoding="utf-8")
+        out_redraw = ex / "work/decks/deck_redraw.pptx"
+        r = run([sys.executable, str(SCRIPTS / "build_deck.py"), "--plan", "plan_redraw.json",
+                 "--out", str(out_redraw), "--facts", "demo_facts.json",
+                 "--profile", "work/template_profile.json", "--version", "1"], cwd=ex)
+        assert r.returncode == 0
+        prs = Presentation(str(out_redraw))
+        redraw_slides = [sl for sl in prs.slides
+                         if any(sh.has_text_frame and "Table 3" in sh.text_frame.text for sh in sl.shapes)]
+        assert len(redraw_slides) == 1, len(redraw_slides)
+        pics = [sh for sh in redraw_slides[0].shapes if sh.shape_type == 13]  # PICTURE
+        assert len(pics) == 1, len(pics)
+        r = run([sys.executable, str(SCRIPTS / "verify_deck.py"), "--deck", str(out_redraw),
+                 "--plan", "plan_redraw.json", "--facts", "demo_facts.json",
+                 "--source", "work/source/source.json", "--out-dir", "work/verify_redraw",
+                 "--profile", "work/template_profile.json"], cwd=ex)
+        assert r.returncode == 0
+        rv = load(ex / "work/verify_redraw/verify_report.json")
+        assert rv["passed"] and not rv["warnings"], rv["warnings"]
+        print("ok redraw end-to-end (table -> chart -> slide -> verify warnings=0)")
         print("ALL TESTS PASSED")
         return 0
     finally:

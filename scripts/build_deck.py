@@ -604,9 +604,9 @@ class FallbackDeck:
         bullets_box = lb.body_box("full")
         bullets_fitted = False
         if role in ("title",):
-            bullets = None
-        elif role in ("section",):
-            bullets = None
+            # 标题页通常无正文；若 plan 明确给了 bullets 仍落到正文区，避免静默丢内容
+            if not bullets:
+                bullets = None
         elif role in ("two_content", "picture", "content"):
             if pic_file and Path(pic_file).exists():
                 if role == "picture":
@@ -1510,22 +1510,72 @@ def fit_sizes_for_slide(s, body_pt, title_pt, body_box, title_box):
     return eff_body, eff_title, notes
 
 
+def _add_bullets_textbox(slide, bullets, box, font_pt, log):
+    """版式无正文占位符（如 blank）时，用文本框承载要点，避免静默丢内容。"""
+    from pptx.util import Emu, Pt as _Pt
+    tb = slide.shapes.add_textbox(Emu(box["x"]), Emu(box["y"]), Emu(box["w"]), Emu(box["h"]))
+    tf = tb.text_frame
+    tf.word_wrap = True
+    for i, (level, text) in enumerate(bullets):
+        p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
+        if level > 0:
+            p.level = min(int(level), 4)
+        r = p.add_run()
+        r.text = ("• " if level <= 0 else "– ") + str(text)
+        r.font.size = _Pt(float(font_pt or 18))
+    log.append("bullets via textbox (layout has no body ph): %d item(s)" % len(bullets))
+    return tb
+
+
+def _add_subtitle_textbox(slide, subtitle, box, font_pt, log):
+    from pptx.util import Emu, Pt as _Pt
+    tb = slide.shapes.add_textbox(Emu(box["x"]), Emu(box["y"]), Emu(box["w"]), Emu(box["h"]))
+    tf = tb.text_frame
+    tf.word_wrap = True
+    p = tf.paragraphs[0]
+    r = p.add_run()
+    r.text = str(subtitle)
+    r.font.size = _Pt(float(font_pt or 18))
+    log.append("subtitle via textbox (layout has no subtitle ph)")
+    return tb
+
+
 def _fill_slide(prs, slide, s, latin, ea, font_pt, title_pt, log, apply_fonts=False):
     from pptx.util import Pt as _Pt
     title_set = False
     if s.get("title"):
         title_set = _set_title_ph(slide, s["title"], title_pt)
+    sub_used = False
     if s.get("subtitle"):
         for ph in slide.shapes.placeholders:
             if int(ph.placeholder_format.type) == PH_SUBTITLE and not s.get("bullets"):
                 ph.text = s["subtitle"]
+                sub_used = True
                 break
-        else:
+        if not sub_used:
             if not title_set and s.get("title"):
                 _set_title_ph(slide, s["title"] + " — " + s["subtitle"], title_pt)
+            elif title_set:
+                try:
+                    W, H = prs.slide_width, prs.slide_height
+                    lb = LayoutBox(W / EMU_PER_IN, H / EMU_PER_IN)
+                    sub_box = dict(x=lb.m, y=lb.title_top + lb.title_h, w=lb.W - 2 * lb.m,
+                                   h=int(0.10 * lb.H))
+                    _add_subtitle_textbox(slide, s["subtitle"], sub_box, font_pt, log)
+                except Exception as e:  # noqa: BLE001
+                    log.append("WARN subtitle textbox failed: %s" % e)
     bullets = _normalize_bullets(s.get("bullets"))
     if bullets:
         ph = _fill_body_ph(slide, bullets, font_pt)
+        if ph is None:
+            try:
+                W, H = prs.slide_width, prs.slide_height
+                lb = LayoutBox(W / EMU_PER_IN, H / EMU_PER_IN)
+                use_left = bool(s.get("figure")) and s.get("role") != "picture"
+                _add_bullets_textbox(slide, bullets, lb.body_box("left" if use_left else "full"),
+                                     font_pt, log)
+            except Exception as e:  # noqa: BLE001
+                log.append("WARN bullets textbox failed: %s" % e)
     else:
         ph = None
     if s.get("table"):

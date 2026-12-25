@@ -1,6 +1,6 @@
 {
  "schema": "slide-benchmark/v1",
- "generated_at": "2026-12-25T05:51:12Z",
+ "generated_at": "2026-12-25T06:03:26Z",
  "environment": {
   "python": "3.12.14",
   "platform": "Windows-11-10.0.26300-SP0"
@@ -47,6 +47,11 @@
     "takeaway"
    ]
   },
+  "page_gold_passed": {
+   "naive": 0,
+   "skill": 8,
+   "of": 8
+  },
   "verify_deck_passed": {
    "naive": null,
    "skill": true
@@ -81,9 +86,223 @@
    "skill": "complete"
   },
   "wall_time_s": {
-   "naive": 0.6,
-   "skill": 6.65
+   "naive": 0.41,
+   "skill": 3.93
   }
+ },
+ "page_gold_results": {
+  "naive": [
+   {
+    "slide": 1,
+    "kind": "cover",
+    "checks": {
+     "slide_exists": true,
+     "kind_ok": true,
+     "title_ok": true,
+     "numbers_ok": true,
+     "notes_ok": false,
+     "evidence_ok": true,
+     "passed": false
+    }
+   },
+   {
+    "slide": 2,
+    "kind": "context",
+    "checks": {
+     "slide_exists": true,
+     "kind_ok": false,
+     "title_ok": false,
+     "numbers_ok": true,
+     "notes_ok": false,
+     "evidence_ok": false,
+     "passed": false
+    }
+   },
+   {
+    "slide": 3,
+    "kind": "method",
+    "checks": {
+     "slide_exists": true,
+     "kind_ok": false,
+     "title_ok": false,
+     "numbers_ok": false,
+     "notes_ok": false,
+     "evidence_ok": false,
+     "passed": false
+    }
+   },
+   {
+    "slide": 4,
+    "kind": "result",
+    "checks": {
+     "slide_exists": false,
+     "kind_ok": false,
+     "title_ok": false,
+     "numbers_ok": false,
+     "notes_ok": false,
+     "evidence_ok": false,
+     "passed": false
+    }
+   },
+   {
+    "slide": 5,
+    "kind": "result",
+    "checks": {
+     "slide_exists": false,
+     "kind_ok": false,
+     "title_ok": false,
+     "numbers_ok": false,
+     "notes_ok": false,
+     "evidence_ok": false,
+     "passed": false
+    }
+   },
+   {
+    "slide": 6,
+    "kind": "result",
+    "checks": {
+     "slide_exists": false,
+     "kind_ok": false,
+     "title_ok": false,
+     "numbers_ok": false,
+     "notes_ok": false,
+     "evidence_ok": false,
+     "passed": false
+    }
+   },
+   {
+    "slide": 7,
+    "kind": "limit",
+    "checks": {
+     "slide_exists": false,
+     "kind_ok": false,
+     "title_ok": false,
+     "numbers_ok": false,
+     "notes_ok": false,
+     "evidence_ok": false,
+     "passed": false
+    }
+   },
+   {
+    "slide": 8,
+    "kind": "takeaway",
+    "checks": {
+     "slide_exists": false,
+     "kind_ok": false,
+     "title_ok": false,
+     "numbers_ok": false,
+     "notes_ok": false,
+     "evidence_ok": false,
+     "passed": false
+    }
+   }
+  ],
+  "skill": [
+   {
+    "slide": 1,
+    "kind": "cover",
+    "checks": {
+     "slide_exists": true,
+     "kind_ok": true,
+     "title_ok": true,
+     "numbers_ok": true,
+     "notes_ok": true,
+     "evidence_ok": true,
+     "passed": true
+    }
+   },
+   {
+    "slide": 2,
+    "kind": "context",
+    "checks": {
+     "slide_exists": true,
+     "kind_ok": true,
+     "title_ok": true,
+     "numbers_ok": true,
+     "notes_ok": true,
+     "evidence_ok": true,
+     "passed": true
+    }
+   },
+   {
+    "slide": 3,
+    "kind": "method",
+    "checks": {
+     "slide_exists": true,
+     "kind_ok": true,
+     "title_ok": true,
+     "numbers_ok": true,
+     "notes_ok": true,
+     "evidence_ok": true,
+     "passed": true
+    }
+   },
+   {
+    "slide": 4,
+    "kind": "result",
+    "checks": {
+     "slide_exists": true,
+     "kind_ok": true,
+     "title_ok": true,
+     "numbers_ok": true,
+     "notes_ok": true,
+     "evidence_ok": true,
+     "passed": true
+    }
+   },
+   {
+    "slide": 5,
+    "kind": "result",
+    "checks": {
+     "slide_exists": true,
+     "kind_ok": true,
+     "title_ok": true,
+     "numbers_ok": true,
+     "notes_ok": true,
+     "evidence_ok": true,
+     "passed": true
+    }
+   },
+   {
+    "slide": 6,
+    "kind": "result",
+    "checks": {
+     "slide_exists": true,
+     "kind_ok": true,
+     "title_ok": true,
+     "numbers_ok": true,
+     "notes_ok": true,
+     "evidence_ok": true,
+     "passed": true
+    }
+   },
+   {
+    "slide": 7,
+    "kind": "limit",
+    "checks": {
+     "slide_exists": true,
+     "kind_ok": true,
+     "title_ok": true,
+     "numbers_ok": true,
+     "notes_ok": true,
+     "evidence_ok": true,
+     "passed": true
+    }
+   },
+   {
+    "slide": 8,
+    "kind": "takeaway",
+    "checks": {
+     "slide_exists": true,
+     "kind_ok": true,
+     "title_ok": true,
+     "numbers_ok": true,
+     "notes_ok": true,
+     "evidence_ok": true,
+     "passed": true
+    }
+   }
+  ]
  },
  "skill_notes": {
   "verify_report_passed": true,
