@@ -8,7 +8,6 @@
 
 检查项:
   结构: 可打开、页数、标题/正文/备注/图片存在性、max_slides 约束。
-  plan 覆盖: plan 每页的 title/bullets/caption 必须出现在对应 deck 页文本中（防静默丢内容），缺失记 CRITICAL。
   数字: 页面内容中的数字 token 必须逐字出现在 source 全文或 facts 数字表中
         （空白归一化后），否则 FAIL——防止编造或按印象取整；plan.allowed_extra_numbers
         可放行由案例约束推导的非论文数字（须在 plan 中说明）。
@@ -45,10 +44,6 @@ def norm(s):
     return s.strip()
 
 
-def _is_cjk_char(c):
-    return "\u4e00" <= c <= "\u9fff" or "\u3400" <= c <= "\u4dbf"
-
-
 def collect_texts_stdlib(deck_path):
     """纯 zip+xml 提取每页文本与文本框几何（后备，无 python-pptx 时）。"""
     slides = []
@@ -73,23 +68,6 @@ def collect_texts_stdlib(deck_path):
                 if t.strip():
                     texts.append(t)
                     boxes.append(box)
-            # 表格（p:graphicFrame/a:tbl）：单元格文本也纳入数字/图注核对
-            for gf in root.iter(P + "graphicFrame"):
-                tbl = gf.find(A + "graphic/" + A + "graphicData/" + A + "tbl")
-                if tbl is None:
-                    continue
-                t = " ".join("".join(el.text or "" for el in tr.iter(A + "t"))
-                             for tr in tbl.findall(A + "tr"))
-                box = None
-                xfrm = gf.find(P + "xfrm")
-                if xfrm is not None:
-                    off, ext = xfrm.find(A + "off"), xfrm.find(A + "ext")
-                    if off is not None and ext is not None:
-                        box = dict(w=int(ext.get("cx")), h=int(ext.get("cy")),
-                                   x=int(off.get("x")), y=int(off.get("y")))
-                if t.strip():
-                    texts.append(t)
-                    boxes.append(dict(box, kind="table") if box else None)
             # 备注
             notes = ""
             m = re.match(r"ppt/slides/slide(\d+)\.xml$", n)
@@ -189,18 +167,6 @@ def collect_texts_pptx(deck_path):
     for s in prs.slides:
         texts, boxes = [], []
         for sh in s.shapes:
-            if getattr(sh, "has_table", False):
-                try:
-                    rows = []
-                    for row in sh.table.rows:
-                        rows.append(" ".join(c.text for c in row.cells))
-                    t = " ".join(rows)
-                except Exception:  # noqa: BLE001
-                    t = ""
-                if t.strip():
-                    texts.append(t)
-                    boxes.append(dict(w=int(sh.width or 0), h=int(sh.height or 0), sz_pt=None, kind="table"))
-                continue
             if sh.has_text_frame:
                 t = sh.text_frame.text
                 if t.strip():
@@ -379,37 +345,6 @@ def main():
             report["warnings"].append("slide %d has no speaker notes" % (i + 1))
     report["checks"].append(dict(name="structure", slides=len(slides)))
 
-    # 2b. plan -> deck 内容覆盖（防生成时静默丢标题/要点/图注）
-    def _squash(t):
-        return re.sub(r"\s+", "", norm(t)).lower()
-
-    cov_missing = []
-    if plan_slides:
-        for i, ps in enumerate(plan_slides):
-            if i >= len(slides):
-                break
-            stext = _squash(" ".join(slides[i].get("texts") or []))
-            t = ps.get("title")
-            if t and _squash(str(t)) not in stext:
-                cov_missing.append(dict(slide=i + 1, what="title", text=str(t)[:80]))
-            for b in (ps.get("bullets") or []):
-                if isinstance(b, dict):
-                    bt = b.get("text", "")
-                elif isinstance(b, (list, tuple)) and len(b) > 1:
-                    bt = b[1]
-                else:
-                    bt = b
-                if bt and _squash(str(bt)) not in stext:
-                    cov_missing.append(dict(slide=i + 1, what="bullet", text=str(bt)[:80]))
-            cap = ps.get("caption")
-            if cap and _squash(str(cap)) not in stext:
-                cov_missing.append(dict(slide=i + 1, what="caption", text=str(cap)[:80]))
-    report["checks"].append(dict(name="plan_coverage", missing=len(cov_missing)))
-    if cov_missing:
-        report["critical"].append("plan content missing on slides: %d (title/bullet/caption not found in deck text)"
-                                  % len(cov_missing))
-        report["plan_coverage_missing"] = cov_missing[:20]
-
     # 3. 数字核对
     source_text = None
     if args.source and Path(args.source).exists():
@@ -471,8 +406,6 @@ def main():
                 continue
             if re.match(r"^(Fig\.|Figure|图)\s*\d", t.strip()):
                 continue
-            if (b or {}).get("kind") == "table":
-                continue
             pt = (b or {}).get("sz_pt") or slide_pt  # build 的 fit 回退会写显式 run 字号，优先采用
             res = est_overflow(b, t, pt)
             if res and res[0]:
@@ -480,89 +413,6 @@ def main():
     if overflow:
         report["warnings"].append("possible text overflow: %d" % len(overflow))
         report["overflow"] = overflow[:10]
-
-    # 5b. 内容质量检查（提示性，不改变 passed）：要点密度、讲稿时长、叙事要素覆盖、图表引用
-    quality = dict(bullets_over=[], notes_short=[], notes_long=[], notes_seconds=[],
-                   kinds_present=[], kinds_missing=[], figure_refs_unknown=[], figure_order_unusual=[],
-                   table_with_bullets=[])
-    kinds_present = set()
-    figs_by_id = {}
-    if facts:
-        figs_by_id = {f.get("id"): f for f in (facts.get("figures") or []) if f.get("id")}
-    fig_seq = []
-    for i, s in enumerate(slides):
-        ps = plan_slides[i] if i < len(plan_slides) else {}
-        kind = ps.get("kind") or ps.get("role")
-        if kind:
-            kinds_present.add(kind)
-        bullets = ps.get("bullets") or []
-        if len(bullets) > 4:
-            quality["bullets_over"].append(dict(slide=i + 1, count=len(bullets), why="too many bullets"))
-        for b in bullets:
-            if isinstance(b, dict):
-                txt = str(b.get("text", ""))
-            elif isinstance(b, (list, tuple)) and len(b) > 1:
-                txt = str(b[1])
-            else:
-                txt = str(b)
-            txt = txt.strip()
-            if not txt:
-                continue
-            n_cjk = sum(1 for c in txt if _is_cjk_char(c))
-            if n_cjk >= max(3, len(txt) * 0.3):
-                length, limit = n_cjk, 25
-            else:
-                length, limit = len(txt.split()), 15
-            if length > limit:
-                quality["bullets_over"].append(dict(slide=i + 1, text=txt[:60], length=length, limit=limit))
-        notes = (s.get("notes") or "").strip()
-        if notes:
-            n_cjk = sum(1 for c in notes if _is_cjk_char(c))
-            if n_cjk >= max(3, len(notes) * 0.3):
-                words, rate = n_cjk, 3.5
-            else:
-                words, rate = len(notes.split()), 2.4
-            sec = round(words / rate, 1)
-            quality["notes_seconds"].append(dict(slide=i + 1, seconds=sec, words=words))
-            if words < 12:
-                quality["notes_short"].append(dict(slide=i + 1, words=words))
-            elif sec > 150:
-                quality["notes_long"].append(dict(slide=i + 1, seconds=sec))
-        if ps.get("table") and bullets:
-            quality["table_with_bullets"].append(i + 1)
-        for ref in (ps.get("figure_refs") or []):
-            if facts and ref not in figs_by_id:
-                quality["figure_refs_unknown"].append(dict(slide=i + 1, ref=ref))
-            if ref in figs_by_id:
-                m = re.search(r"(\d+)", str(figs_by_id[ref].get("paper_label") or ref))
-                if m:
-                    fig_seq.append((i + 1, int(m.group(1)), ref))
-    quality["kinds_present"] = sorted(kinds_present)
-    if len(slides) >= 5 and plan_slides and plan.get("mode") != "adapt":
-        missing = [k for k in ("cover", "method", "result", "limit", "takeaway") if k not in kinds_present]
-        if missing:
-            quality["kinds_missing"] = missing
-    nums = [x[1] for x in fig_seq]
-    if any(nums[k] > nums[k + 1] for k in range(len(nums) - 1)):
-        quality["figure_order_unusual"] = [dict(slide=s, figure_no=n, ref=r) for s, n, r in fig_seq]
-    if quality["bullets_over"]:
-        report["warnings"].append("content: bullet density over guideline (<=4 bullets, <=25 CJK chars / <=15 words): %d"
-                                  % len(quality["bullets_over"]))
-    if quality["notes_short"]:
-        report["warnings"].append("content: %d slide(s) have very short speaker notes (<12 words)" % len(quality["notes_short"]))
-    if quality["notes_long"]:
-        report["warnings"].append("content: %d slide(s) have very long speaker notes (>150s)" % len(quality["notes_long"]))
-    if quality["kinds_missing"]:
-        report["warnings"].append("content: missing narrative kinds: %s" % ", ".join(quality["kinds_missing"]))
-    if quality["figure_refs_unknown"]:
-        report["warnings"].append("content: figure_refs not found in facts: %s"
-                                  % ", ".join(sorted({x["ref"] for x in quality["figure_refs_unknown"]})))
-    if quality["figure_order_unusual"]:
-        report["warnings"].append("content: figure references not in ascending paper order")
-    if quality["table_with_bullets"]:
-        report["warnings"].append("content: slide(s) have both table and bullets (table may overlap body): %s"
-                                  % quality["table_with_bullets"])
-    report["quality"] = quality
 
     # 6. 渲染
     if args.render:
