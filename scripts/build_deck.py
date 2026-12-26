@@ -599,9 +599,9 @@ class FallbackDeck:
         bullets_box = lb.body_box("full")
         bullets_fitted = False
         if role in ("title",):
-            # 标题页通常无正文；若 plan 明确给了 bullets 仍落到正文区，避免静默丢内容
-            if not bullets:
-                bullets = None
+            bullets = None
+        elif role in ("section",):
+            bullets = None
         elif role in ("two_content", "picture", "content"):
             if pic_file and Path(pic_file).exists():
                 if role == "picture":
@@ -1240,126 +1240,22 @@ def fit_sizes_for_slide(s, body_pt, title_pt, body_box, title_box):
     return eff_body, eff_title, notes
 
 
-def _master_fallback_style(prs):
-    """v3.3: 读取模板 master 的标题/正文占位符几何与段落样式，供无占位符版式回退文本框匹配模板版式。"""
-    out = {}
-    try:
-        for ph in prs.slide_master.placeholders:
-            t = int(ph.placeholder_format.type)
-            if "title_box" not in out and t in (PH_TITLE, PH_CENTER_TITLE):
-                out["title_box"] = {"x": int(ph.left), "y": int(ph.top), "w": int(ph.width), "h": int(ph.height)}
-                if ph.has_text_frame:
-                    va = ph.text_frame.vertical_anchor
-                    if va is not None:
-                        out["title_anchor"] = va
-            elif "body_box" not in out and t in (PH_BODY, PH_OBJECT):
-                out["body_box"] = {"x": int(ph.left), "y": int(ph.top), "w": int(ph.width), "h": int(ph.height)}
-        root = prs.slide_master._element  # noqa: SLF001
-        ns = {"a": "http://schemas.openxmlformats.org/drawingml/2006/main",
-              "p": "http://schemas.openxmlformats.org/presentationml/2006/main"}
-        tpr = root.find("./p:txStyles/p:titleStyle/a:lvl1pPr", ns)
-        if tpr is not None and tpr.get("algn"):
-            out["title_align"] = tpr.get("algn")
-        bpr = root.find("./p:txStyles/p:bodyStyle/a:lvl1pPr", ns)
-        if bpr is not None:
-            if bpr.get("marL"):
-                out["body_marL"] = int(bpr.get("marL"))
-            if bpr.get("indent"):
-                out["body_indent"] = int(bpr.get("indent"))
-    except Exception:  # noqa: BLE001
-        pass
-    return out
-
-
-def _add_bullets_textbox(slide, bullets, box, font_pt, log, base_marL=None, base_indent=None):
-    """版式无正文占位符（blank/section 等）时用文本框承载要点，避免静默丢内容。
-    v3.2: 继承模板 body 字号（溢出时按估算下调至 >=14pt），并写真正 a:buChar bullet 而非字面 '• '。"""
-    from pptx.util import Emu, Pt as _Pt
-    from pptx.oxml.ns import qn
-    pt = float(font_pt or 18)
-    if bullets and box.get("w") and box.get("h") and _estimate_body_height(bullets, box["w"], pt) > box["h"]:
-        base = pt
-        while pt > 14 and _estimate_body_height(bullets, box["w"], pt) > box["h"]:
-            pt -= 1
-        log.append("bullets textbox fit: %g->%gpt" % (base, pt))
-    tb = slide.shapes.add_textbox(Emu(box["x"]), Emu(box["y"]), Emu(box["w"]), Emu(box["h"]))
-    tf = tb.text_frame
-    tf.word_wrap = True
-    for i, (level, text) in enumerate(bullets):
-        p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
-        lvl = min(max(int(level), 0), 4)
-        if lvl:
-            p.level = lvl
-        pPr = p._p.get_or_add_pPr()  # noqa: SLF001
-        marL0 = int(base_marL if base_marL is not None else 0.25 * EMU_PER_IN)
-        ind0 = int(base_indent if base_indent is not None else -0.25 * EMU_PER_IN)
-        pPr.set("marL", str(marL0 + int(lvl * 0.30 * EMU_PER_IN)))
-        pPr.set("indent", str(ind0))
-        buFont = pPr.makeelement(qn("a:buFont"), {"typeface": "Arial"})
-        buChar = pPr.makeelement(qn("a:buChar"), {"char": "•" if lvl == 0 else "–"})
-        pPr.append(buFont)
-        pPr.append(buChar)
-        r = p.add_run()
-        r.text = str(text)
-        r.font.size = _Pt(pt)
-    log.append("bullets via textbox (layout has no body ph): %d item(s)" % len(bullets))
-    return tb
-
-
-def _add_subtitle_textbox(slide, subtitle, box, font_pt, log):
-    from pptx.util import Emu, Pt as _Pt
-    tb = slide.shapes.add_textbox(Emu(box["x"]), Emu(box["y"]), Emu(box["w"]), Emu(box["h"]))
-    tf = tb.text_frame
-    tf.word_wrap = True
-    p = tf.paragraphs[0]
-    r = p.add_run()
-    r.text = str(subtitle)
-    r.font.size = _Pt(float(font_pt or 18))
-    log.append("subtitle via textbox (layout has no subtitle ph)")
-    return tb
-
-
 def _fill_slide(prs, slide, s, latin, ea, font_pt, title_pt, log, apply_fonts=False):
     from pptx.util import Pt as _Pt
     title_set = False
     if s.get("title"):
         title_set = _set_title_ph(slide, s["title"], title_pt)
-    sub_used = False
-    sub_merged = False
     if s.get("subtitle"):
         for ph in slide.shapes.placeholders:
             if int(ph.placeholder_format.type) == PH_SUBTITLE and not s.get("bullets"):
                 ph.text = s["subtitle"]
-                sub_used = True
                 break
-        if not sub_used:
-            if title_set:
-                try:
-                    W, H = prs.slide_width, prs.slide_height
-                    lb = LayoutBox(W / EMU_PER_IN, H / EMU_PER_IN)
-                    sub_box = dict(x=lb.m, y=lb.title_top + lb.title_h, w=lb.W - 2 * lb.m,
-                                   h=int(0.10 * lb.H))
-                    _add_subtitle_textbox(slide, s["subtitle"], sub_box, font_pt, log)
-                except Exception as e:  # noqa: BLE001
-                    log.append("WARN subtitle textbox failed: %s" % e)
-            else:
-                sub_merged = True
+        else:
+            if not title_set and s.get("title"):
+                _set_title_ph(slide, s["title"] + " — " + s["subtitle"], title_pt)
     bullets = _normalize_bullets(s.get("bullets"))
-    fb = _master_fallback_style(prs)
     if bullets:
         ph = _fill_body_ph(slide, bullets, font_pt)
-        if ph is None:
-            try:
-                W, H = prs.slide_width, prs.slide_height
-                lb = LayoutBox(W / EMU_PER_IN, H / EMU_PER_IN)
-                use_left = bool(s.get("figure")) and s.get("role") != "picture"
-                fbox = fb.get("body_box") if (not use_left and fb.get("body_box")) else None
-                _add_bullets_textbox(slide, bullets,
-                                     fbox or lb.body_box("left" if use_left else "full"),
-                                     font_pt, log, base_marL=fb.get("body_marL"),
-                                     base_indent=fb.get("body_indent"))
-            except Exception as e:  # noqa: BLE001
-                log.append("WARN bullets textbox failed: %s" % e)
     else:
         ph = None
     pic = s.get("figure")
@@ -1396,35 +1292,17 @@ def _fill_slide(prs, slide, s, latin, ea, font_pt, title_pt, log, apply_fonts=Fa
                 log.append("WARN body placeholder resize failed: %s" % e)
     if not title_set and s.get("title"):
         from pptx.util import Emu, Pt as _Pt2
-        from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
         W, H = prs.slide_width, prs.slide_height
         lb = LayoutBox(W / EMU_PER_IN, H / EMU_PER_IN)
-        tbox = fb.get("title_box") or lb.title_box()
-        title_text = s["title"] + (" — " + s["subtitle"] if sub_merged and s.get("subtitle") else "")
-        tpt = float(title_pt or 28)
-        if tbox.get("w") and tbox.get("h") and est_height(title_text, tbox["w"], tpt) > tbox["h"]:
-            base_t = tpt
-            while tpt > 20 and est_height(title_text, tbox["w"], tpt) > tbox["h"]:
-                tpt -= 1
-            log.append("title textbox fit: %g->%gpt" % (base_t, tpt))
-        box = slide.shapes.add_textbox(Emu(tbox["x"]), Emu(tbox["y"]), Emu(tbox["w"]), Emu(tbox["h"]))
+        box = slide.shapes.add_textbox(Emu(lb.title_box()["x"]), Emu(lb.title_box()["y"]),
+                                       Emu(lb.title_box()["w"]), Emu(lb.title_box()["h"]))
         tf = box.text_frame
         tf.word_wrap = True
         p = tf.paragraphs[0]
-        align_map = {"ctr": PP_ALIGN.CENTER, "r": PP_ALIGN.RIGHT, "just": PP_ALIGN.JUSTIFY, "l": PP_ALIGN.LEFT}
-        if fb.get("title_align") in align_map:
-            p.alignment = align_map[fb["title_align"]]
-        elif fb.get("title_box"):
-            p.alignment = PP_ALIGN.CENTER
-        if fb.get("title_anchor") is not None:
-            try:
-                tf.vertical_anchor = MSO_ANCHOR(fb["title_anchor"])
-            except Exception:  # noqa: BLE001
-                pass
         r = p.add_run()
-        r.text = title_text
+        r.text = s["title"]
         r.font.bold = True
-        r.font.size = _Pt2(tpt)
+        r.font.size = _Pt2(title_pt or 28)
         log.append("slide[%s]: title via textbox (layout has no title ph)" % s.get("kind", ""))
     if apply_fonts and latin:
         for sh in slide.shapes:
@@ -1519,11 +1397,6 @@ def build_generate_pptx(plan, out_path, facts, log):
             eff_body, eff_title, notes = fit_sizes_for_slide(s, base_body, base_title, body_box, title_box)
             if notes:
                 log.append("slide %d (%s): template size fit → %s" % (idx, role, "; ".join(notes)))
-            # v3.2: 无对应占位符时，回退文本框继承模板 master 字号（而不是 plan 默认 18/28）
-            if body_ph is None and eff_body is None:
-                eff_body = master_body or font_pt
-            if title_ph is None and eff_title is None:
-                eff_title = master_title or title_pt
         _fill_slide(prs, slide, s, font.get("latin", "Arial"), font.get("east_asian", None),
                     eff_body, eff_title, log, apply_fonts=apply_fonts)
         log.append("slide added: role=%s layout=%s title=%s" % (role, lay.name, (s.get("title") or "")[:40]))
