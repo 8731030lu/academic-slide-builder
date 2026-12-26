@@ -1241,18 +1241,34 @@ def fit_sizes_for_slide(s, body_pt, title_pt, body_box, title_box):
 
 
 def _add_bullets_textbox(slide, bullets, box, font_pt, log):
-    """版式无正文占位符（blank/section 等）时用文本框承载要点，避免静默丢内容。"""
+    """版式无正文占位符（blank/section 等）时用文本框承载要点，避免静默丢内容。
+    v3.2: 继承模板 body 字号（溢出时按估算下调至 >=14pt），并写真正 a:buChar bullet 而非字面 '• '。"""
     from pptx.util import Emu, Pt as _Pt
+    from pptx.oxml.ns import qn
+    pt = float(font_pt or 18)
+    if bullets and box.get("w") and box.get("h") and _estimate_body_height(bullets, box["w"], pt) > box["h"]:
+        base = pt
+        while pt > 14 and _estimate_body_height(bullets, box["w"], pt) > box["h"]:
+            pt -= 1
+        log.append("bullets textbox fit: %g->%gpt" % (base, pt))
     tb = slide.shapes.add_textbox(Emu(box["x"]), Emu(box["y"]), Emu(box["w"]), Emu(box["h"]))
     tf = tb.text_frame
     tf.word_wrap = True
     for i, (level, text) in enumerate(bullets):
         p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
-        if level > 0:
-            p.level = min(int(level), 4)
+        lvl = min(max(int(level), 0), 4)
+        if lvl:
+            p.level = lvl
+        pPr = p._p.get_or_add_pPr()  # noqa: SLF001
+        pPr.set("marL", str(int(lvl * 0.30 * EMU_PER_IN + 0.25 * EMU_PER_IN)))
+        pPr.set("indent", str(-int(0.25 * EMU_PER_IN)))
+        buFont = pPr.makeelement(qn("a:buFont"), {"typeface": "Arial"})
+        buChar = pPr.makeelement(qn("a:buChar"), {"char": "•" if lvl == 0 else "–"})
+        pPr.append(buFont)
+        pPr.append(buChar)
         r = p.add_run()
-        r.text = ("• " if level <= 0 else "– ") + str(text)
-        r.font.size = _Pt(float(font_pt or 18))
+        r.text = str(text)
+        r.font.size = _Pt(pt)
     log.append("bullets via textbox (layout has no body ph): %d item(s)" % len(bullets))
     return tb
 
@@ -1345,15 +1361,22 @@ def _fill_slide(prs, slide, s, latin, ea, font_pt, title_pt, log, apply_fonts=Fa
         from pptx.util import Emu, Pt as _Pt2
         W, H = prs.slide_width, prs.slide_height
         lb = LayoutBox(W / EMU_PER_IN, H / EMU_PER_IN)
-        box = slide.shapes.add_textbox(Emu(lb.title_box()["x"]), Emu(lb.title_box()["y"]),
-                                       Emu(lb.title_box()["w"]), Emu(lb.title_box()["h"]))
+        tbox = lb.title_box()
+        title_text = s["title"] + (" — " + s["subtitle"] if sub_merged and s.get("subtitle") else "")
+        tpt = float(title_pt or 28)
+        if tbox.get("w") and tbox.get("h") and est_height(title_text, tbox["w"], tpt) > tbox["h"]:
+            base_t = tpt
+            while tpt > 20 and est_height(title_text, tbox["w"], tpt) > tbox["h"]:
+                tpt -= 1
+            log.append("title textbox fit: %g->%gpt" % (base_t, tpt))
+        box = slide.shapes.add_textbox(Emu(tbox["x"]), Emu(tbox["y"]), Emu(tbox["w"]), Emu(tbox["h"]))
         tf = box.text_frame
         tf.word_wrap = True
         p = tf.paragraphs[0]
         r = p.add_run()
-        r.text = s["title"] + (" — " + s["subtitle"] if sub_merged and s.get("subtitle") else "")
+        r.text = title_text
         r.font.bold = True
-        r.font.size = _Pt2(title_pt or 28)
+        r.font.size = _Pt2(tpt)
         log.append("slide[%s]: title via textbox (layout has no title ph)" % s.get("kind", ""))
     if apply_fonts and latin:
         for sh in slide.shapes:
@@ -1448,6 +1471,11 @@ def build_generate_pptx(plan, out_path, facts, log):
             eff_body, eff_title, notes = fit_sizes_for_slide(s, base_body, base_title, body_box, title_box)
             if notes:
                 log.append("slide %d (%s): template size fit → %s" % (idx, role, "; ".join(notes)))
+            # v3.2: 无对应占位符时，回退文本框继承模板 master 字号（而不是 plan 默认 18/28）
+            if body_ph is None and eff_body is None:
+                eff_body = master_body or font_pt
+            if title_ph is None and eff_title is None:
+                eff_title = master_title or title_pt
         _fill_slide(prs, slide, s, font.get("latin", "Arial"), font.get("east_asian", None),
                     eff_body, eff_title, log, apply_fonts=apply_fonts)
         log.append("slide added: role=%s layout=%s title=%s" % (role, lay.name, (s.get("title") or "")[:40]))
